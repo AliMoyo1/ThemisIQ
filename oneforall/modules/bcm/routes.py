@@ -884,10 +884,12 @@ async def api_incident_acknowledge(request: Request, inc_id: int):
 @router.delete("/api/incidents/{inc_id}")
 @require_capability("bcm.incident.manage")
 async def api_incident_delete(request: Request, inc_id: int):
-    if not ds.delete_incident(inc_id, bu_scope=bu_scope_ids(request.state.user)):
+    try:
+        deleted = ds.delete_incident(inc_id, bu_scope=bu_scope_ids(request.state.user))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(404)
-    from core.auto_children import retire_after_delete
-    retire_after_delete("bcm", "incident", [inc_id])  # the risk register entry it raised
     return JSONResponse({"ok": True})
 
 

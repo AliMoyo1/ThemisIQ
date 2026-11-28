@@ -7,7 +7,9 @@ retire_auto_children() is called when a source record is deleted:
 - a BCM incident escalated from a breach is closed, with the same note;
 - regulator notification obligations created from a breach are removed while still pending (nobody acted on them),
   and kept with a note once someone has.
-Nothing a person wrote is deleted; every change carries the reason.
+Nothing a person wrote is deleted; every change carries the reason. Source
+deletion and retirement must run in one transaction, so neither can succeed
+alone.
 """
 from __future__ import annotations
 
@@ -18,6 +20,17 @@ log = logging.getLogger("oneforall.auto_children")
 
 def _note(module: str, etype: str, eid: int) -> str:
     return f" [Closed automatically: the source {module} {etype.replace('_', ' ')} #{eid} was deleted.]"
+
+
+def assert_no_active_workflow(db, module: str, entity_types: tuple[str, ...], entity_id: int) -> None:
+    """An active human approval flow cannot point at a deleted source."""
+    marks = ",".join("%s" for _ in entity_types)
+    if db.execute(
+        "SELECT 1 FROM workflow_instances WHERE entity_module=%s "
+        f"AND entity_type IN ({marks}) AND entity_id=%s AND status='active' LIMIT 1",
+        (module, *entity_types, entity_id),
+    ).fetchone():
+        raise ValueError("An active workflow uses this record; complete or cancel the workflow first")
 
 
 def retire_auto_children(db, module: str, etype: str, eid: int) -> dict:
@@ -64,23 +77,3 @@ def retire_auto_children(db, module: str, etype: str, eid: int) -> dict:
     if any(done.values()):
         log.info("Retired records created from %s %s #%s: %s", module, etype, eid, done)
     return done
-
-
-def retire_after_delete(module: str, etype: str, ids) -> None:
-    """Run retire_auto_children for records already deleted, on its own connection. A failure here is logged and
-    never undoes or fails the delete the person asked for."""
-    from core.best_effort import swallowed
-    from database import get_db
-    db = get_db()
-    try:
-        for eid in ids:
-            retire_auto_children(db, module, etype, int(eid))
-        db.commit()
-    except Exception:
-        swallowed("auto_children.retire_after_delete")
-        try:
-            db.rollback()
-        except Exception:
-            pass
-    finally:
-        db.close()

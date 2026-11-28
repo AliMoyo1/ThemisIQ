@@ -136,20 +136,21 @@ def _signal_appetite_breach(_db) -> dict | None:
 
 
 def _signal_bcm_stale(db) -> dict | None:
-    """BCM exercises not tested in > 180 days → medium severity."""
+    """BCM exercises not completed in > 180 days → medium severity."""
     try:
         row = db.execute(
-            "SELECT MAX(scheduled_date) AS max_date FROM bcm_exercises"
+            "SELECT MAX(scheduled_date) AS max_date FROM bcm_exercises "
+            "WHERE lower(status) = 'completed'"
         ).fetchone()
         max_date = row["max_date"] if row else None
         if max_date is None:
             return {
                 "signal_key": "bcm_stale",
                 "severity": "medium",
-                "title": "No BCM exercises recorded",
+                "title": "No completed BCM exercises recorded",
                 "detail": (
-                    "No business continuity exercises have been recorded. "
-                    "Schedule a tabletop or drill exercise."
+                    "No business continuity exercise has been completed. "
+                    "Complete and review a tabletop or drill exercise."
                 ),
                 "link": "/bcm/",
                 "score": _SCORE["medium"],
@@ -166,7 +167,7 @@ def _signal_bcm_stale(db) -> dict | None:
             "severity": "medium",
             "title": f"BCM exercises not tested in {int(days)} days",
             "detail": (
-                f"The last BCM exercise was on {max_date} ({int(days)} days ago). "
+                f"The last completed BCM exercise was on {max_date} ({int(days)} days ago). "
                 "Schedule a new exercise to maintain readiness."
             ),
             "link": "/bcm/",

@@ -49,7 +49,7 @@ def db():
         );
         CREATE TABLE IF NOT EXISTS bcm_exercises (
             id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT,
-            scheduled_date TEXT
+            scheduled_date TEXT, status TEXT DEFAULT 'planned'
         );
         CREATE TABLE IF NOT EXISTS ai_risk_predictions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -155,12 +155,23 @@ def test_sqlite_date_signals_use_real_schema(db):
         "VALUES ('Late audit', date('now', '-1 day'), 'active')"
     )
     fake._c.execute(
-        "INSERT INTO bcm_exercises (title, scheduled_date) "
-        "VALUES ('Old exercise', date('now', '-181 days'))"
+        "INSERT INTO bcm_exercises (title, scheduled_date, status) "
+        "VALUES ('Old exercise', date('now', '-181 days'), 'completed')"
     )
     assert _signal_evidence_expiring(fake)["signal_key"] == "evidence_expiring"
     assert _signal_overdue_audits(fake)["signal_key"] == "overdue_audits"
     assert _signal_bcm_stale(fake)["signal_key"] == "bcm_stale"
+
+
+def test_bcm_briefing_never_calls_a_planned_exercise_completed(db):
+    fake, _ = db
+    from core.advisor import _signal_bcm_stale
+
+    fake._c.execute(
+        "INSERT INTO bcm_exercises (title, scheduled_date, status) "
+        "VALUES ('Planned only', date('now', '-181 days'), 'planned')"
+    )
+    assert _signal_bcm_stale(fake)["title"] == "No completed BCM exercises recorded"
 
 
 def test_postgres_date_signals_generate_portable_sql(monkeypatch):
@@ -196,6 +207,7 @@ def test_postgres_date_signals_generate_portable_sql(monkeypatch):
     assert "CURRENT_DATE::text" in queries[1]
     assert "EXTRACT(EPOCH FROM" in queries[3]
     assert "::timestamptz" in queries[3]
+    assert "lower(status) = 'completed'" in queries[2]
     assert all("julianday" not in query and "date('now')" not in query for query in queries)
 
 

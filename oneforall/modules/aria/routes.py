@@ -1080,7 +1080,9 @@ async def add_document(request: Request,
         if control_ref and control_ref.strip():
             try:
                 from oneforall.modules.grid import data_service as _grid_ds
-                _grid_ds.auto_attach_aria_policies_for_document(new_id, system_user_id=user["id"])
+                _grid_ds.auto_attach_aria_policies_for_document(
+                    new_id, system_user_id=user["id"], actor=user
+                )
             except Exception:
                 pass  # Never let GRID auto-attach break ARIA saves
 
@@ -1378,7 +1380,7 @@ async def update_document(request: Request, doc_id: str,
                 try:
                     from oneforall.modules.grid import data_service as _grid_ds
                     _grid_ds.auto_attach_aria_policies_for_document(
-                        doc["id"], system_user_id=user["id"]
+                        doc["id"], system_user_id=user["id"], actor=user
                     )
                 except Exception:
                     pass
@@ -1696,7 +1698,7 @@ async def upload_document_revision(request: Request, doc_id: str,
             try:
                 from oneforall.modules.grid import data_service as _grid_ds
                 _grid_ds.auto_attach_aria_policies_for_document(
-                    doc["id"], system_user_id=user["id"]
+                    doc["id"], system_user_id=user["id"], actor=user
                 )
             except Exception:
                 pass

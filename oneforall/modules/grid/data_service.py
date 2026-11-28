@@ -494,17 +494,19 @@ def update_audit(aid, data):
         db.close()
 
 def audit_is_signed_or_locked(aid) -> bool:
-    """True when the audit is locked or carries any sign-off: such an audit is kept, not deleted."""
+    """An audit that has ever carried a sign-off is retained."""
     db = get_db()
     try:
         row = db.execute(
-            "SELECT is_locked, (SELECT COUNT(*) FROM grid_audit_signoffs s WHERE s.audit_id=a.id) AS signed "
+            "SELECT is_locked, first_signed_at, status, "
+            "(SELECT COUNT(*) FROM grid_audit_signoffs s WHERE s.audit_id=a.id) AS signed "
             "FROM grid_audits a WHERE a.id=%s",
             (aid,),
         ).fetchone()
     finally:
         db.close()
-    return bool(row and (row["is_locked"] or row["signed"]))
+    return bool(row and (row["is_locked"] or row["signed"] or row["first_signed_at"]
+                         or str(row["status"] or "").lower() in ("completed", "closed")))
 
 
 def nc_ids_for_audit(aid) -> list:
@@ -518,6 +520,25 @@ def nc_ids_for_audit(aid) -> list:
 def delete_audit(aid):
     db = get_db()
     try:
+        audit = db.execute(
+            "SELECT is_locked, first_signed_at, status FROM grid_audits WHERE id=%s", (aid,)
+        ).fetchone()
+        if not audit:
+            raise ValueError("Audit not found")
+        signed = db.execute(
+            "SELECT 1 FROM grid_audit_signoffs WHERE audit_id=%s LIMIT 1", (aid,)
+        ).fetchone()
+        if (audit["is_locked"] or audit["first_signed_at"] or signed
+                or str(audit["status"] or "").lower() in ("completed", "closed")):
+            raise ValueError("Signed or completed audits must be retained; archive the audit instead")
+        from core.auto_children import assert_no_active_workflow, retire_auto_children
+        assert_no_active_workflow(db, "grid", ("audit",), aid)
+        nc_ids = [row[0] for row in db.execute(
+            "SELECT id FROM grid_non_conformances WHERE audit_id=%s", (aid,)
+        ).fetchall()]
+        for nc_id in nc_ids:
+            assert_no_active_workflow(db, "grid", ("non_conformance", "finding"), nc_id)
+            retire_auto_children(db, "grid", "non_conformance", nc_id)
         cids = [r[0] for r in db.execute("SELECT id FROM grid_controls WHERE audit_id=%s", (aid,)).fetchall()]
         for cid in cids:
             eids = [r[0] for r in db.execute("SELECT id FROM grid_evidence_files WHERE control_id=%s", (cid,)).fetchall()]
@@ -538,6 +559,9 @@ def delete_audit(aid):
         db.execute("DELETE FROM grid_audit_signoffs WHERE audit_id=%s", (aid,))
         db.execute("DELETE FROM grid_audits WHERE id=%s", (aid,))
         db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1407,10 +1431,25 @@ def delete_nc(ncid, bu_scope=None):
         return False
     db = get_db()
     try:
+        parent = db.execute(
+            "SELECT a.is_locked, a.first_signed_at, a.status, "
+            "(SELECT 1 FROM grid_audit_signoffs s WHERE s.audit_id=a.id LIMIT 1) AS signed "
+            "FROM grid_non_conformances n JOIN grid_audits a ON a.id=n.audit_id WHERE n.id=%s",
+            (ncid,),
+        ).fetchone()
+        if parent and (parent["is_locked"] or parent["first_signed_at"] or parent["signed"]
+                       or str(parent["status"] or "").lower() in ("completed", "closed")):
+            raise ValueError("Findings in a signed or completed audit must be retained")
+        from core.auto_children import assert_no_active_workflow, retire_auto_children
+        assert_no_active_workflow(db, "grid", ("non_conformance", "finding"), ncid)
+        retire_auto_children(db, "grid", "non_conformance", ncid)
         db.execute("DELETE FROM grid_nc_evidence WHERE nc_id=%s", (ncid,))
         db.execute("DELETE FROM grid_non_conformances WHERE id=%s", (ncid,))
         db.commit()
         return True
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -2443,6 +2482,11 @@ def sign_off_audit(audit_id, user_id, role, comment=None):
             "user_id=excluded.user_id, comment=excluded.comment, signed_at=CURRENT_TIMESTAMP",
             (audit_id, role, user_id, comment),
         )
+        db.execute(
+            "UPDATE grid_audits SET first_signed_at=COALESCE(first_signed_at, "
+            "(SELECT CAST(MIN(signed_at) AS TEXT) FROM grid_audit_signoffs WHERE audit_id=%s)) WHERE id=%s",
+            (audit_id, audit_id),
+        )
         db.commit()
         return cur
     finally:
@@ -2482,11 +2526,12 @@ def lock_audit(audit_id, user_id):
     db = get_db()
     try:
         signoffs = db.execute(
-            "SELECT role FROM grid_audit_signoffs WHERE audit_id=%s",
+            "SELECT role, user_id FROM grid_audit_signoffs WHERE audit_id=%s",
             (audit_id,),
         ).fetchall()
-        roles = {r[0] for r in signoffs}
-        if "lead" not in roles or "reviewer" not in roles:
+        roles = {r[0]: r[1] for r in signoffs}
+        if ("lead" not in roles or "reviewer" not in roles
+                or roles["lead"] == roles["reviewer"]):
             return None  # Both must sign before locking
 
         db.execute(
@@ -2644,27 +2689,30 @@ def attach_aria_policy_as_evidence(control_id, aria_doc_id, user_id, actor=None)
     Create a grid_evidence_file record pointing to an ARIA policy document.
     Returns the evidence file id, or None if the ARIA doc doesn't exist.
 
-    actor=None preserves the old behavior for internal/system callers (the
-    auto-attach flows, which discover aria_doc_id by matching the document's
-    own framework/control_ref rather than accepting caller-supplied input).
-    A real HTTP caller must pass the requesting user's actor dict so an
-    out-of-scope document id cannot be attached by guessing/enumerating ids
-    (PLAN-35 T08, section 10.2).
+    The caller's scope applies to both the policy and the target control.
+    Every caller, including auto-attach, must provide its actor.
     """
     db = get_db()
     try:
         doc = db.execute(
             "SELECT id, title, doc_id, framework, control_ref, version, "
-            "org_id, business_unit_id, policy_workflow_managed "
+            "org_id, business_unit_id, policy_workflow_managed, status "
             "FROM aria_documents WHERE id=%s",
             (aria_doc_id,),
         ).fetchone()
         if not doc:
             return None
-        if actor is not None:
-            from modules.aria.policy_access import document_read_ok
-            if not document_read_ok(actor, dict(doc)):
-                return None
+        if actor is None or doc["status"] != "Approved":
+            return None
+        from modules.aria.policy_access import document_read_ok
+        if not document_read_ok(actor, dict(doc)):
+            return None
+        control_scope, control_params = entity_scope_sql(("grid", "control"), actor, alias="c")
+        if not db.execute(
+            "SELECT 1 FROM grid_controls c WHERE c.id=%s AND " + control_scope,
+            (control_id, *control_params),
+        ).fetchone():
+            return None
 
         # Check for duplicate — don't attach same policy twice to same control
         existing = db.execute(
@@ -2700,7 +2748,7 @@ def attach_aria_policy_as_evidence(control_id, aria_doc_id, user_id, actor=None)
         db.close()
 
 
-def auto_attach_aria_policies_for_document(aria_doc_id, system_user_id=0):
+def auto_attach_aria_policies_for_document(aria_doc_id, system_user_id=0, actor=None):
     """Called by ARIA after a document is saved.
     Finds every GRID control in an active audit whose framework + control_ref
     matches this document, then attaches it (dedup handled inside
@@ -2709,13 +2757,19 @@ def auto_attach_aria_policies_for_document(aria_doc_id, system_user_id=0):
     """
     db = get_db()
     try:
+        if actor is None:
+            return 0
         doc = db.execute(
-            "SELECT id, framework, control_ref FROM aria_documents WHERE id=%s",
+            "SELECT id, framework, control_ref, status, org_id, business_unit_id, "
+            "policy_workflow_managed FROM aria_documents WHERE id=%s",
             (aria_doc_id,),
         ).fetchone()
         if not doc:
             return 0
         doc = dict(doc)
+        from modules.aria.policy_access import document_read_ok
+        if doc["status"] != "Approved" or not document_read_ok(actor, doc):
+            return 0
         refs = [r.strip() for r in (doc.get("control_ref") or "").split(",") if r.strip()]
         if not refs:
             return 0
@@ -2725,11 +2779,11 @@ def auto_attach_aria_policies_for_document(aria_doc_id, system_user_id=0):
 
     attached = 0
     for ref in refs:
-        attached += _attach_doc_to_matching_controls(aria_doc_id, framework, ref, system_user_id)
+        attached += _attach_doc_to_matching_controls(aria_doc_id, framework, ref, system_user_id, actor)
     return attached
 
 
-def _attach_doc_to_matching_controls(aria_doc_id, framework_name, control_ref, user_id):
+def _attach_doc_to_matching_controls(aria_doc_id, framework_name, control_ref, user_id, actor):
     """Attach one ARIA doc to every active-audit GRID control that matches
     the given framework name and control ref string."""
     db = get_db()
@@ -2745,6 +2799,7 @@ def _attach_doc_to_matching_controls(aria_doc_id, framework_name, control_ref, u
         # Find all controls in active (non-archived) audits that match ref
         # A control matches if its control_id equals the ref exactly
         placeholders = ",".join(["%s"] * len(fw_ids))
+        audit_scope, audit_params = entity_scope_sql(("grid", "audit"), actor, alias="a")
         controls = _dicts(db.execute(
             f"""
             SELECT c.id
@@ -2753,27 +2808,30 @@ def _attach_doc_to_matching_controls(aria_doc_id, framework_name, control_ref, u
             WHERE a.status NOT IN ('Archived','Completed')
               AND c.control_id = %s
               AND (c.framework_id IS NULL OR c.framework_id IN ({placeholders}))
+              AND {audit_scope}
             """,
-            [control_ref] + fw_ids,
+            [control_ref] + fw_ids + audit_params,
         ).fetchall())
     finally:
         db.close()
 
     count = 0
     for ctrl in controls:
-        result = attach_aria_policy_as_evidence(ctrl["id"], aria_doc_id, user_id)
+        result = attach_aria_policy_as_evidence(ctrl["id"], aria_doc_id, user_id, actor=actor)
         if result:
             count += 1
     return count
 
 
-def auto_attach_aria_policies_to_audit(audit_id, system_user_id=0):
+def auto_attach_aria_policies_to_audit(audit_id, system_user_id=0, actor=None):
     """Scan every control in an audit and attach any matching approved ARIA
     policies that are not already linked.
     Returns a summary dict: {attached: int, controls_scanned: int, already_linked: int}.
     """
     db = get_db()
     try:
+        if actor is None:
+            return {"attached": 0, "controls_scanned": 0, "already_linked": 0}
         audit = _dict(db.execute(
             "SELECT id, framework_id FROM grid_audits WHERE id=%s", (audit_id,)
         ).fetchone())
@@ -2806,7 +2864,8 @@ def auto_attach_aria_policies_to_audit(audit_id, system_user_id=0):
         policies = list_aria_policies(
             framework_name=fw_name,
             control_ref=ctrl_ref,
-            status=None,  # any status (approved AND under review)
+            status="Approved",
+            actor=actor,
         )
         for pol in policies:
             db2 = get_db()
@@ -2821,8 +2880,10 @@ def auto_attach_aria_policies_to_audit(audit_id, system_user_id=0):
             if existing:
                 already += 1
             else:
-                attach_aria_policy_as_evidence(ctrl["id"], pol["id"], system_user_id)
-                attached += 1
+                if attach_aria_policy_as_evidence(
+                    ctrl["id"], pol["id"], system_user_id, actor=actor
+                ) is not None:
+                    attached += 1
 
     return {
         "attached": attached,
@@ -2831,17 +2892,20 @@ def auto_attach_aria_policies_to_audit(audit_id, system_user_id=0):
     }
 
 
-def get_suggested_aria_policies(control_id):
+def get_suggested_aria_policies(control_id, actor=None):
     """Return ARIA policies that match this control's framework + control_ref
     but have NOT yet been attached as evidence."""
     db = get_db()
     try:
+        if actor is None:
+            return []
+        control_scope, control_params = entity_scope_sql(("grid", "control"), actor, alias="c")
         ctrl = db.execute(
             "SELECT c.control_id, c.framework_id, a.id AS audit_id "
             "FROM grid_controls c "
             "JOIN grid_audits a ON a.id = c.audit_id "
-            "WHERE c.id=%s",
-            (control_id,),
+            "WHERE c.id=%s AND " + control_scope,
+            (control_id, *control_params),
         ).fetchone()
         if not ctrl:
             return []
@@ -2874,7 +2938,8 @@ def get_suggested_aria_policies(control_id):
     candidates = list_aria_policies(
         framework_name=fw_name,
         control_ref=ctrl_ref if ctrl_ref else None,
-        status=None,
+        status="Approved",
+        actor=actor,
     )
     return [p for p in candidates if p["id"] not in attached_ids]
 

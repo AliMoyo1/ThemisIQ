@@ -614,7 +614,18 @@ def get_breach(bid):
     return _generic_get("sentinel_breaches", bid, _breach_row)
 
 def delete_breach(bid):
-    _generic_delete("sentinel_breaches", bid)
+    from core.auto_children import assert_no_active_workflow, retire_auto_children
+    db = get_db()
+    try:
+        assert_no_active_workflow(db, "sentinel", ("breach",), bid)
+        retire_auto_children(db, "sentinel", "breach", bid)
+        db.execute("DELETE FROM sentinel_breaches WHERE id=%s", (bid,))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def list_breaches(search=None, status=None, severity=None, limit=500, bu_scope=None):
