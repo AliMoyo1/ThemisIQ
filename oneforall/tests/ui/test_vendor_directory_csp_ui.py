@@ -2,6 +2,8 @@
 
 import json
 
+from playwright.sync_api import expect
+
 
 def test_vendor_directory_actions_under_strict_script_policy(login_as, live_app):
     page = login_as("super_admin")
@@ -53,7 +55,7 @@ def test_vendor_directory_actions_under_strict_script_policy(login_as, live_app)
     card.press("Enter")
     drawer = page.locator("#vdDrawerOverlay.open")
     drawer.wait_for()
-    assert profile["modules"]["sentinel"]["dpa_status"] in drawer.inner_text()
+    expect(drawer).to_contain_text(profile["modules"]["sentinel"]["dpa_status"])
     assert page.locator("#vdDrawer img[onerror], #vdDrawer [onclick]").count() == 0
     with page.expect_request("**/grid/api/vendors"):
         page.locator('[data-vendor-action="register"][data-module="grid"]').click()
