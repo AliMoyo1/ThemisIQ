@@ -212,6 +212,18 @@ Decisions (chat confirmation, not sign-off):
   - Change: `bind_users_to_default_org` in `main.py`.
   - Owner: run the read-only check before deploying (handoff below).
 
+### Test results (2026-11-28)
+
+| Suite | Result | Notes |
+| --- | --- | --- |
+| New regression tests | `tests/test_production_readiness_fixes.py` 36 passed, `tests/test_sentinel_ai_errors.py` 5 passed | One or more per fix. |
+| Full backend suite | 3596 passed, 2 failed, 102 skipped (57 min) | Both failures came from this change and were fixed in c75d40ec. The AI register still called four assistants "labelled", and the cleanup helper used the retired table's name as a key. Re-run: 53 passed. The 102 skips are real-PostgreSQL lane tests. |
+| Full browser suite | 829 passed, 1 failed, 2 skipped (45 min) | The failure was a test that looked for `orm_index.js` by its exact address; the version tag changed it. It now matches the prefix. Re-run: 7 passed. |
+| Real-PostgreSQL lane (`tests/test_postgres_init.py`, PG18) | 101 passed (11 min) | |
+| Route inventory (`capability_inventory.py --check`) | matches | No route added or removed. |
+| `git diff --check` | clean | |
+| Real-PostgreSQL crawl | no unhandled exception on 1,309 routes x 10 personas | See below. |
+
 ### Real-PostgreSQL crawl (2026-11-28)
 
 The real app (startup, migrations, schedulers) runs against a throwaway PostgreSQL 18 container. The script is `pg_crawl.py` in the session scratchpad, not committed.
