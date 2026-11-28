@@ -87,6 +87,27 @@ _err_tpl = Jinja2Templates(directory="templates")
 
 # -- Startup ------------------------------------------------------------------
 
+def bind_users_to_default_org(db, org_id: int) -> int:
+    """Put every ordinary user without an organization into the default one; keep the platform super admin out.
+
+    The platform super admin (users.is_super_admin=1) manages every organization, creates them, and belongs to none.
+    Each organization's own super admin holds the role only, with is_super_admin=0, and keeps its organization.
+    Earlier releases bound the platform super admin to the default organization on every start; it is released from
+    there (only there). Returns how many platform super admins were released. The caller commits."""
+    db.execute(
+        "UPDATE users SET org_id = %s WHERE org_id IS NULL AND COALESCE(is_super_admin, 0) = 0",
+        (org_id,),
+    )
+    released = db.execute(
+        "UPDATE users SET org_id = NULL, business_unit_id = NULL "
+        "WHERE COALESCE(is_super_admin, 0) = 1 AND org_id = %s",
+        (org_id,),
+    ).rowcount or 0
+    if released:
+        log.info("Released %d platform super admin account(s) from organization membership", released)
+    return released
+
+
 @app.on_event("startup")
 async def startup():
     from core.monitoring import init_monitoring
@@ -138,12 +159,8 @@ async def startup():
                 )
                 db3.commit()
                 log.info("Created default organisation (slug=public)")
-            # Assign any users with no org to the default org.
             if org:
-                db3.execute(
-                    "UPDATE users SET org_id = %s WHERE org_id IS NULL",
-                    (org["id"],),
-                )
+                bind_users_to_default_org(db3, org["id"])
                 db3.commit()
         except Exception as exc:
             log.warning("Default org seed failed (non-fatal): %s", exc)
@@ -666,6 +683,56 @@ async def db_lock_handler(request: Request, exc: OperationalError):
         status_code=500,
         content={"ok": False, "detail": "A database error occurred. Please contact support."},
     )
+
+
+def _foreign_key_conflict(request: Request, exc: Exception):
+    """A delete or change that other records still depend on (a foreign key): a 409 that says so, not a 500."""
+    log.warning("Foreign key conflict on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+    detail = ("This record is still used by other records, so it cannot be deleted. Close or archive it instead, "
+              "or remove what uses it first." if request.method == "DELETE"
+              else "This change refers to a record that is missing or still in use.")
+    return JSONResponse(status_code=409, content={"ok": False, "detail": detail, "error": detail})
+
+
+from modules.evidence.legacy_migration import LegacyAccessDenied  # noqa: E402
+
+
+@app.exception_handler(LegacyAccessDenied)
+async def legacy_access_handler(request: Request, exc: LegacyAccessDenied):
+    return JSONResponse(status_code=403, content={"ok": False, "detail": str(exc), "error": str(exc)})
+
+
+def _missing_required(request: Request, column: str):
+    """A required value was not sent: a 400 that names it, not a 500 from the database."""
+    log.warning("Missing required value on %s %s: %s", request.method, request.url.path, column or "?")
+    field = (column or "").replace("_", " ").strip() or "a required field"
+    detail = f"Fill in {field}: it is required."
+    return JSONResponse(status_code=400, content={"ok": False, "detail": detail, "error": detail})
+
+
+try:
+    from psycopg2.errors import ForeignKeyViolation as _PgForeignKeyViolation, NotNullViolation as _PgNotNullViolation
+
+    @app.exception_handler(_PgForeignKeyViolation)
+    async def pg_foreign_key_handler(request: Request, exc: Exception):
+        return _foreign_key_conflict(request, exc)
+
+    @app.exception_handler(_PgNotNullViolation)
+    async def pg_not_null_handler(request: Request, exc: Exception):
+        return _missing_required(request, getattr(getattr(exc, "diag", None), "column_name", "") or "")
+except ImportError:  # SQLite-only installs
+    pass
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+async def sqlite_integrity_handler(request: Request, exc: sqlite3.IntegrityError):
+    message = str(exc)
+    if "foreign key" in message.lower():
+        return _foreign_key_conflict(request, exc)
+    if message.startswith("NOT NULL constraint failed:"):
+        return _missing_required(request, message.rsplit(".", 1)[-1])
+    log.exception("Integrity error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=409, content={"ok": False, "detail": "This change conflicts with an existing record."})
 
 
 @app.exception_handler(403)

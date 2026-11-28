@@ -906,16 +906,16 @@
   window.submitSignoff=async function(auditId,role){
     var commentEl=document.getElementById(role+'SignoffComment');
     var comment=commentEl?commentEl.value.trim():'';
-    var res=await api('/grid/api/audits/'+auditId+'/signoffs',{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({role:role,comment:comment||null})
-    });
+    // Call the client directly so a refusal (for example the same person as lead and reviewer) shows its reason.
+    var res=null,msg='Sign-off failed';
+    try{
+      res=await ApiClient.request('/grid/api/audits/'+auditId+'/signoffs',{method:'POST',body:{role:role,comment:comment||null},actionId:'signoff-'+role});
+    }catch(e){msg=(e&&(e.detail||e.message))||msg;}
     if(res&&res.ok){
       if(typeof showToast==='function')showToast(role.charAt(0).toUpperCase()+role.slice(1)+' signed off','success');
       loadSignoffs(auditId,false);
     }else{
-      var msg=(res&&res.detail)||'Sign-off failed';
-      if(typeof showToast==='function')showToast(msg,'error');
+      if(typeof showToast==='function')showToast(msg,'error',8000);
     }
   };
 
@@ -2419,7 +2419,7 @@
         '<div class="ctrl-section"><div class="ctrl-section-title" data-s="sa562f4f">'+
           '<span data-s="s2ce310b" data-sd="flex">'+
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="s53d332d"><path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66l-9.2 9.19a2 2 0 01-2.83-2.83l8.49-8.48"/></svg>'+
-            'Evidence Files ('+((ctrl.evidence_files||[]).length)+')'+
+            'Evidence Files (<span id="cdEvCount">'+((ctrl.evidence_files||[]).length)+'</span>)'+
           '</span>'+
           ((ctrl.evidence_files||[]).length?
             '<button class="btn btn-secondary" data-s="sc8e560d" data-grid-click="downloadAllEvidence('+cid+')">'+
@@ -2478,7 +2478,7 @@
         /* Comments */
         '<div class="ctrl-section"><div class="ctrl-section-title">'+
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="s53d332d"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>'+
-          'Comments ('+((ctrl.comments||[]).length)+')'+
+          'Comments (<span id="cdCommentCount">'+((ctrl.comments||[]).length)+'</span>)'+
         '</div>'+
         '<div id="cdCommentsList"></div>'+
         '<div data-s="s62ee93e" data-sd="flex">'+
@@ -2663,6 +2663,7 @@
   function renderEvidenceList(files, items, cid){
     var el=document.getElementById('cdEvidenceList');
     if(!el)return;
+    var evCount=document.getElementById('cdEvCount');if(evCount)evCount.textContent=String(files.length);
     if(!files.length){el.innerHTML='<div data-s="s5452467">No evidence files uploaded yet.</div>';return;}
     el.innerHTML=files.map(function(f){return _evFileHtml(f,cid,items);}).join('');
   }
@@ -2763,6 +2764,7 @@
   function renderCommentsList(comments){
     var el=document.getElementById('cdCommentsList');
     if(!el)return;
+    var cCount=document.getElementById('cdCommentCount');if(cCount)cCount.textContent=String(comments.length);
     if(!comments.length){el.innerHTML='<div data-s="sca06c07">No comments yet.</div>';return;}
     el.innerHTML=comments.map(function(c){
       var initials=(c.user_name||'??').split(' ').map(function(w){return w[0];}).join('').substring(0,2).toUpperCase();
@@ -2931,8 +2933,10 @@
     /* First create an approval record with rejection, then mark the file */
     await api('/grid/api/approvals/'+eid,'POST',{});
     var approvals=await api('/grid/api/approvals/'+eid);
-    if(approvals&&approvals.length){
-      var last=approvals[approvals.length-1];
+    // The newest staged approval (the list can also end with a direct decision, which has no id).
+    var staged=(approvals||[]).filter(function(a){return a.id;});
+    if(staged.length){
+      var last=staged[staged.length-1];
       await api('/grid/api/approvals/'+last.id+'/decide','PUT',{status:'rejected',comments:comments});
     }
     await api('/grid/api/evidence/file/'+eid+'/approve','PUT',{status:'Rejected'});

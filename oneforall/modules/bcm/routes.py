@@ -886,6 +886,8 @@ async def api_incident_acknowledge(request: Request, inc_id: int):
 async def api_incident_delete(request: Request, inc_id: int):
     if not ds.delete_incident(inc_id, bu_scope=bu_scope_ids(request.state.user)):
         raise HTTPException(404)
+    from core.auto_children import retire_after_delete
+    retire_after_delete("bcm", "incident", [inc_id])  # the risk register entry it raised
     return JSONResponse({"ok": True})
 
 
@@ -1549,10 +1551,7 @@ async def api_chat_send(request: Request):
     ds.save_chat_message(uid, "user", message)
     history = ds.list_chat_messages(uid, limit=20)
     history.reverse()
-    try:
-        reply = ai.chat(history)
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    reply = ai.chat(history)  # AIUnavailable / AIPolicyError reach the app-wide handlers with their sentence
     ds.save_chat_message(uid, "assistant", reply, "anthropic")
     return JSONResponse({"reply": reply})
 
@@ -1572,15 +1571,12 @@ async def api_ai_generate_plan(request: Request):
     record_ai_call(str(_uid(request)))
     from modules.bcm import ai_service as ai
     body = await _json_body(request)
-    try:
-        content = ai.generate_plan(
-            scenario=body.get("scenario", "Business Continuity"),
-            scope=body.get("scope", ""),
-            industry=body.get("industry", ""),
-            extra_context=body.get("extra_context", ""),
-        )
-    except RuntimeError as e:
-        raise HTTPException(502, str(e))
+    content = ai.generate_plan(
+        scenario=body.get("scenario", "Business Continuity"),
+        scope=body.get("scope", ""),
+        industry=body.get("industry", ""),
+        extra_context=body.get("extra_context", ""),
+    )
     return JSONResponse({"content": content})
 
 

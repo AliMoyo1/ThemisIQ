@@ -236,9 +236,9 @@ def _unread_notifications(db, user: dict) -> list[dict]:
     rows = db.execute(
         "SELECT id, module, title, message, link, created_at FROM notifications "
         "WHERE user_id = %s AND is_read = 0 "
-        "AND (link IS NULL OR link NOT LIKE '/ai-governance/literacy%') "
+        "AND (link IS NULL OR link NOT LIKE %s) "
         "ORDER BY created_at DESC LIMIT 50",
-        (user["id"],),
+        (user["id"], "/ai-governance/literacy%"),
     ).fetchall()
     items = []
     for r in rows:

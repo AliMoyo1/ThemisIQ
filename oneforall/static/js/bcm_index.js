@@ -1093,7 +1093,7 @@
     if(depCache.length<2)return;
     var options=depCache.map(function(n){return '<option value="'+n.id+'">'+esc(n.name)+'</option>';}).join('');
     var html='<div class="modal-overlay" id="depConnectionModal" data-bcm-click="if(event.target===this)this.remove()"><div class="modal-box" data-s="sc1130cd">'+
-      '<button class="modal-close" data-bcm-click="document.getElementById(\'depConnectionModal\').remove()" aria-label="Close">?</button>'+
+      '<button class="modal-close" data-bcm-click="document.getElementById(\'depConnectionModal\').remove()" aria-label="Close">&times;</button>'+
       '<div class="modal-title">Connect nodes</div><p data-s="s17d902b">Choose a dependency and what is affected when it fails.</p>'+
       '<div class="form-group"><label for="depSource">Dependency</label><select id="depSource">'+options+'</select></div>'+
       '<div class="form-group"><label for="depTarget">Affected process or service</label><select id="depTarget">'+options+'</select></div>'+
@@ -1125,7 +1125,7 @@
       var result=await apiFetch('/bcm/api/dependencies/impact/'+id);
       var impacted=result.impacted||[];
       var html='<div class="modal-overlay" id="depImpactModal" data-bcm-click="if(event.target===this)this.remove()"><div class="modal-box" data-s="sc1130cd">'+
-        '<button class="modal-close" data-bcm-click="document.getElementById(\'depImpactModal\').remove()" aria-label="Close">?</button>'+
+        '<button class="modal-close" data-bcm-click="document.getElementById(\'depImpactModal\').remove()" aria-label="Close">&times;</button>'+
         '<div class="modal-title">If '+esc(node.name)+' is disrupted</div>'+
         (impacted.length?'<p data-s="s17d902b">These downstream nodes may be affected:</p><ul>'+impacted.map(function(n){return '<li>'+esc(n.name)+' / '+esc(n.node_type||'')+'</li>';}).join('')+'</ul>':'<p data-s="s17d902b">No downstream impact is mapped yet. Add a connection to see affected services.</p>')+
         '<button class="btn btn-secondary" data-bcm-click="document.getElementById(\'depImpactModal\').remove()">Close</button></div></div>';
@@ -1930,7 +1930,7 @@
     }catch(e){
       trace.destroy();
       var typingEl=document.getElementById(typingId);if(typingEl) typingEl.remove();
-      container.insertAdjacentHTML('beforeend','<div class="chat-msg ai">Sorry, I encountered an error. Please try again.</div>');
+      container.insertAdjacentHTML('beforeend','<div class="chat-msg ai">'+esc((e&&e.message)||'Sorry, I encountered an error. Please try again.')+'</div>');
     }
     container.scrollTop=container.scrollHeight;
   };
@@ -2942,7 +2942,7 @@
     }catch(e){
       trace.destroy();traceMount.style.display='none';
       btn.disabled=false;btn.innerHTML='<svg class=ic aria-hidden=true><use href=/static/icons/sprite.svg#ic-sparkles></use></svg> Generate Plan';
-      if(typeof showToast==='function')showToast('Plan generation failed — check API key','error');
+      if(typeof showToast==='function')showToast('Plan generation failed: '+((e&&e.message)||'please try again'),'error',8000);
     }
   };
   var _bcmGenPlanMeta={};

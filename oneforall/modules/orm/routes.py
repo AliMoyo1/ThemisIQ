@@ -39,7 +39,7 @@ async def _json_body(request: Request) -> dict:
 
 # ── SPA ───────────────────────────────────────────────────────────────────────
 
-_SPA_PAGES = {"events", "indicators", "reports", "chat", "assessment", "ai-controls", "aims"}
+_SPA_PAGES = {"events", "indicators", "reports", "chat", "assessment", "ai-controls", "aims", "rcsa"}
 
 
 @router.get("/", response_class=HTMLResponse)

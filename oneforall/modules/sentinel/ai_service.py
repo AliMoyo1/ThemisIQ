@@ -8,33 +8,22 @@ guardrail to every system prompt.
 import asyncio
 import json
 
-import httpx
-
-from core.ai_client import create_message, safe_json_parse, wrap_user_input as _u
+from core.ai_client import create_message, must_answer, safe_json_parse, wrap_user_input as _u
 
 
 async def call_ai(system: str, user: str, max_tokens: int = 4096, *, feature: str):
-    """Returns (text, error_message). Thin async wrapper around core.ai_client.
+    """Returns (text, None). Thin async wrapper around core.ai_client.
 
-    core.ai_client is synchronous by design (used by sync ai_service.py callers
-    in grid/erm/orm/bcm); run it off the event loop so this async caller doesn't block.
+    An organization's policy refusal raises AIPolicyError, and a missing configuration or provider failure raises
+    AIUnavailable (logged with its cause); the app-wide handlers turn both into a sentence the person can read.
+    core.ai_client is synchronous by design; run it off the event loop so this async caller doesn't block.
     """
-    try:
+    with must_answer():
         text = await asyncio.to_thread(
             create_message, [{"role": "user", "content": user}], system, max_tokens,
             feature=feature,
         )
-        return text, None
-    except httpx.HTTPStatusError as e:
-        try:
-            detail = e.response.json()
-        except Exception:
-            detail = e.response.text[:500]
-        return None, f"API error {e.response.status_code}: {detail}"
-    except RuntimeError as e:
-        return None, str(e)
-    except Exception as e:
-        return None, str(e)
+    return text, None
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -716,25 +705,17 @@ async def ai_chat(message: str, regulation: str = None, history: list = None):
     # Build conversation history; wrap current user message to prevent injection.
     # create_message() natively accepts multi-turn history for every provider,
     # so this works uniformly instead of only for anthropic/deepseek/ollama.
+    # History comes from the browser: keep only user and assistant turns, so a client cannot add a system message.
     messages = []
-    if history:
-        for h in history[-6:]:
-            messages.append({"role": h["role"], "content": h["content"]})
+    for h in (history if isinstance(history, list) else [])[-6:]:
+        if isinstance(h, dict) and h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
+            content = h["content"][:4000]
+            messages.append({"role": h["role"], "content": _u(content) if h["role"] == "user" else content})
     messages.append({"role": "user", "content": _u(message)})
 
-    try:
+    with must_answer():
         text = await asyncio.to_thread(create_message, messages, system, 1500, feature="sentinel.ai_chat")
-        return text, None
-    except httpx.HTTPStatusError as e:
-        try:
-            detail = e.response.json()
-        except Exception:
-            detail = e.response.text[:500]
-        return None, f"API error {e.response.status_code}: {detail}"
-    except RuntimeError as e:
-        return None, str(e)
-    except Exception as e:
-        return None, str(e)
+    return text, None
 
 
 async def ai_gap_analysis(regulation_from: str, regulation_to: str, activities: str):

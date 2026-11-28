@@ -493,6 +493,28 @@ def update_audit(aid, data):
     finally:
         db.close()
 
+def audit_is_signed_or_locked(aid) -> bool:
+    """True when the audit is locked or carries any sign-off: such an audit is kept, not deleted."""
+    db = get_db()
+    try:
+        row = db.execute(
+            "SELECT is_locked, (SELECT COUNT(*) FROM grid_audit_signoffs s WHERE s.audit_id=a.id) AS signed "
+            "FROM grid_audits a WHERE a.id=%s",
+            (aid,),
+        ).fetchone()
+    finally:
+        db.close()
+    return bool(row and (row["is_locked"] or row["signed"]))
+
+
+def nc_ids_for_audit(aid) -> list:
+    db = get_db()
+    try:
+        return [r[0] for r in db.execute("SELECT id FROM grid_non_conformances WHERE audit_id=%s", (aid,)).fetchall()]
+    finally:
+        db.close()
+
+
 def delete_audit(aid):
     db = get_db()
     try:
@@ -1768,11 +1790,23 @@ def get_evidence_completeness(audit_id):
 
 
 def get_approvals(evidence_id):
+    """Staged approvals, plus a direct decision on the file (the quick Approve or Reject) when no stage decided it,
+    so the history never reads empty for a file that was approved."""
     db = get_db()
     try:
-        return _dicts(db.execute(
+        staged = _dicts(db.execute(
             "SELECT a.*, u.full_name AS approver_name FROM grid_approvals a "
             "LEFT JOIN users u ON a.approver_id=u.id WHERE a.evidence_id=%s ORDER BY a.stage", (evidence_id,)).fetchall())
+        if not any(a.get("decided_at") for a in staged):
+            direct = _dict(db.execute(
+                "SELECT f.status, f.approved_at, u.full_name AS approver_name FROM grid_evidence_files f "
+                "LEFT JOIN users u ON u.id=f.approved_by "
+                "WHERE f.id=%s AND f.approved_by IS NOT NULL AND LOWER(f.status) IN ('approved','rejected')",
+                (evidence_id,)).fetchone())
+            if direct:
+                staged.append({"stage": "Direct", "status": direct["status"].lower(), "approver_name": direct["approver_name"],
+                               "decided_at": direct["approved_at"], "comments": "Decided directly on the file."})
+        return staged
     finally:
         db.close()
 
@@ -2370,6 +2404,10 @@ def get_signoffs(audit_id):
         db.close()
 
 
+class SignoffConflict(ValueError):
+    """A sign-off the audit rules refuse; the message is safe to show."""
+
+
 def sign_off_audit(audit_id, user_id, role, comment=None):
     """
     Record a sign-off for the given role.
@@ -2384,11 +2422,18 @@ def sign_off_audit(audit_id, user_id, role, comment=None):
         # Reviewer cannot sign until lead has signed
         if role == "reviewer":
             lead = db.execute(
-                "SELECT id FROM grid_audit_signoffs WHERE audit_id=%s AND role='lead'",
+                "SELECT id, user_id FROM grid_audit_signoffs WHERE audit_id=%s AND role='lead'",
                 (audit_id,),
             ).fetchone()
             if not lead:
                 return None  # Lead hasn't signed yet
+        # Four eyes: the lead and the reviewer must be two different people, whichever signs second.
+        other = db.execute(
+            "SELECT user_id FROM grid_audit_signoffs WHERE audit_id=%s AND role=%s",
+            (audit_id, "lead" if role == "reviewer" else "reviewer"),
+        ).fetchone()
+        if other and other["user_id"] == user_id:
+            raise SignoffConflict("The lead and the reviewer must be different people.")
 
         cur = insert_returning_id(db,
             "INSERT INTO grid_audit_signoffs "
@@ -2814,16 +2859,15 @@ def get_suggested_aria_policies(control_id):
         ctrl_ref = (ctrl.get("control_id") or "").strip()
 
         # Already-attached aria doc ids for this control
-        attached_ids = {
-            row[0]
-            for row in db.execute(
-                "SELECT CAST(SUBSTR(notes, INSTR(notes,'aria_doc_id=')+12, 8) AS INTEGER) "
-                "FROM grid_evidence_files "
-                "WHERE control_id=%s AND notes LIKE '%%aria_doc_id=%%'",
-                (control_id,),
-            ).fetchall()
-            if row[0]
-        }
+        # Parse in Python: INSTR is SQLite only, and the id may be followed by other text.
+        attached_ids = set()
+        for row in db.execute(
+            "SELECT notes FROM grid_evidence_files WHERE control_id=%s AND notes LIKE %s",
+            (control_id, "%aria_doc_id=%"),
+        ).fetchall():
+            match = _re.search(r"aria_doc_id=(\d+)", row[0] or "")
+            if match:
+                attached_ids.add(int(match.group(1)))
     finally:
         db.close()
 

@@ -12,7 +12,7 @@ from typing import Any
 
 from core.ai_client import (
     AIUnavailable, UNREADABLE_MESSAGE, answer_json, create_message, is_configured, must_answer,
-    provider_name, safe_json_parse, wrap_user_input as _u,
+    safe_json_parse, wrap_user_input as _u,
 )
 
 log = logging.getLogger(__name__)
@@ -139,9 +139,8 @@ def rag_ask(question: str) -> tuple[str, list[int]]:
 # ── Chat ─────────────────────────────────────────────────────────────────────
 
 def chat(history: list[dict]) -> str:
-    if not is_configured():
-        return _stub_chat(history)
-    try:
+    """The assistant's reply. Raises AIUnavailable or AIPolicyError rather than return a canned reply."""
+    with must_answer():
         return create_message(
             history,
             system=(
@@ -153,24 +152,13 @@ def chat(history: list[dict]) -> str:
             max_tokens=2048,
             feature="bcm.chat",
         )
-    except Exception as exc:
-        log.error("AI chat failed: %s", exc)
-        return _stub_chat(history)
-
-
-def _stub_chat(history: list[dict]) -> str:
-    last = history[-1]["content"] if history else ""
-    return (
-        f"[AI stub] I received your message about: \"{last[:80]}...\". "
-        f"Configure {provider_name()} API key to enable the AI chatbot."
-    )
 
 
 # ── Plan Generator ───────────────────────────────────────────────────────────
 
 def generate_plan(scenario: str, scope: str, industry: str = "", extra_context: str = "") -> str:
-    if not is_configured():
-        return _stub_generate_plan(scenario, scope, industry)
+    """A drafted plan. Raises AIUnavailable or AIPolicyError rather than return generic text that could be saved
+    as the organisation's plan."""
     industry_context = f" for a {_u(industry)} organisation" if industry else ""
     prompt = (
         f"Generate a detailed {_u(scenario)} business continuity plan{industry_context}.\n\n"
@@ -186,31 +174,8 @@ def generate_plan(scenario: str, scope: str, industry: str = "", extra_context: 
         "7. Testing & Maintenance\n\n"
         "Use markdown formatting. Be specific and actionable."
     )
-    try:
+    with must_answer():
         return create_message([{"role": "user", "content": prompt}], max_tokens=4096, feature="bcm.generate_plan")
-    except Exception as exc:
-        log.error("AI plan generation failed: %s", exc)
-        return _stub_generate_plan(scenario, scope, industry)
-
-
-def _stub_generate_plan(scenario: str, scope: str, industry: str = "") -> str:
-    label = f"{scenario}" + (f" - {industry}" if industry else "")
-    return (
-        f"# {label}\n\n"
-        f"**Scope:** {scope}\n\n"
-        "## 1. Purpose & Scope\n\nThis plan provides recovery procedures.\n\n"
-        "## 2. Roles & Responsibilities\n\n"
-        "| Role | Responsibility |\n|---|---|\n"
-        "| BCM Manager | Overall plan ownership |\n"
-        "| Incident Commander | Activation decision |\n\n"
-        "## 3. Activation Criteria\n\nActivated when disruption exceeds 4 hours.\n\n"
-        "## 4. Recovery Procedures\n\n1. Assess impact\n2. Notify stakeholders\n"
-        "3. Execute workarounds\n4. Restore normal operations\n\n"
-        "## 5. Communication Plan\n\nInternal: via Teams/email. External: via press office.\n\n"
-        "## 6. Resource Requirements\n\n- Backup site access\n- Emergency contact list\n\n"
-        "## 7. Testing & Maintenance\n\nReviewed quarterly. Tabletop exercise annually.\n\n"
-        f"*[Stub plan. Configure {provider_name()} API key for full AI generation.]*"
-    )
 
 
 # ── Board Report Narrative ───────────────────────────────────────────────────
@@ -243,5 +208,6 @@ def _stub_board_narrative(stats: dict) -> str:
         "## Executive Summary\n\n"
         + lead
         + "Key areas of focus: updating plans due for review and completing scheduled exercises.\n\n"
-        f"*[Stub narrative. Configure {provider_name()} API key for full AI generation.]*"
+        "*[The AI narrative is unavailable just now: the figures above come straight from the records. "
+        "Check the AI policy and provider settings on the admin pages.]*"
     )

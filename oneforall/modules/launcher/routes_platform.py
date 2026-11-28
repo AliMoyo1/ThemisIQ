@@ -10,7 +10,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from fastapi.concurrency import run_in_threadpool
 
-from database import sql_date_offset
+from database import sql_date_offset, sql_date_ts
+from core.timeutils import utcnow
 from core.security import sanitize_text, sanitize_short, validate_int, validate_choice, validate_date
 from core.sql_like import ci_like, like_pattern
 from core.report_kit.identity import download_headers
@@ -44,18 +45,20 @@ async def api_notifications_list(request: Request):
     uid = request.state.user["id"]
     db = get_db()
     try:
-        # Historical literacy notices stay stored, but their destination has been removed.
+        # Historical literacy notices stay stored, but their destination has been removed. The pattern is a parameter:
+        # a literal % in the SQL text is a broken placeholder for the PostgreSQL driver once parameters are passed.
+        retired = "/ai-governance/literacy%"
         rows = db.execute(
             "SELECT * FROM notifications WHERE user_id = %s "
-            "AND (link IS NULL OR link NOT LIKE '/ai-governance/literacy%') "
+            "AND (link IS NULL OR link NOT LIKE %s) "
             "ORDER BY created_at DESC LIMIT 50",
-            (uid,)
+            (uid, retired)
         ).fetchall()
         unread = db.execute(
-            "SELECT COUNT(*) FROM notifications WHERE user_id = %s AND is_read = 0 "
-            "AND (link IS NULL OR link NOT LIKE '/ai-governance/literacy%')",
-            (uid,)
-        ).fetchone()[0]
+            "SELECT COUNT(*) AS n FROM notifications WHERE user_id = %s AND is_read = 0 "
+            "AND (link IS NULL OR link NOT LIKE %s)",
+            (uid, retired)
+        ).fetchone()["n"]
     finally:
         db.close()
     return _JSONResp({"notifications": [dict(r) for r in rows], "unread_count": unread})
@@ -750,10 +753,12 @@ async def api_tasks_stats(request: Request):
             "AND t.assigned_to=%s AND t.status NOT IN ('done','cancelled')",
             params + [user["id"]],
         ).fetchone()[0]
+        # due_date is TEXT (YYYY-MM-DD...): compare with today's ISO date as text. PostgreSQL has no text < date operator.
         overdue = db.execute(
             f"SELECT COUNT(*) FROM task_board t WHERE {visible} "
-            "AND t.due_date < CURRENT_DATE AND t.status NOT IN ('done','cancelled')",
-            params,
+            "AND t.due_date IS NOT NULL AND t.due_date <> '' AND t.due_date < %s "
+            "AND t.status NOT IN ('done','cancelled')",
+            params + [utcnow().strftime("%Y-%m-%d")],
         ).fetchone()[0]
     finally:
         db.close()
@@ -1357,7 +1362,8 @@ async def api_timeline(request: Request):
 
     db = get_db()
     try:
-        where = [f"created_at >= {sql_date_offset(f'-{days} days')}"]
+        # audit_log.created_at is TIMESTAMPTZ on PostgreSQL: compare with a date, not text.
+        where = [f"created_at >= {sql_date_ts(f'-{days} days')}"]
         params = []
         if org_id:
             where.append("org_id = %s")
