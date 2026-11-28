@@ -8,7 +8,7 @@ import json
 import logging
 
 from core.ai_client import (
-    answer_json, create_message, is_configured, must_answer, provider_name, safe_json_parse,
+    answer_json, create_message, is_configured, must_answer, safe_json_parse,
     wrap_user_input as _u,
 )
 
@@ -65,14 +65,13 @@ def _stub_trend_narrative(stats: dict) -> str:
         f"resulting in a total financial impact of ${loss:,.0f}.\n\n"
         "The Board is requested to note the operational risk profile and approve "
         "any required remediation actions.\n\n"
-        f"*[Full AI narrative requires {provider_name()} API key.]*"
+        "*[The AI narrative is unavailable just now: the figures above come straight from the records. "
+        "Check the AI policy and provider settings on the admin pages.]*"
     )
 
 
 def chat(history: list, stats: dict = None) -> str:
-    if not is_configured():
-        last = history[-1]["content"] if history else ""
-        return f"[ORM AI stub] Received: \"{last[:80]}\". Configure {provider_name()} API key for AI assistance."
+    """The assistant's reply. Raises AIUnavailable or AIPolicyError rather than return a canned reply."""
     system = (
         "You are an Operational Risk Management expert. "
         "Help the user analyse operational risk events, identify root causes, "
@@ -81,8 +80,5 @@ def chat(history: list, stats: dict = None) -> str:
     )
     if stats:
         system += f"\n\nCurrent ORM stats: {json.dumps(stats, default=str)}"
-    try:
+    with must_answer():
         return create_message(history, system=system, max_tokens=2048, feature="orm.chat")
-    except Exception as exc:
-        log.error("ORM chat failed: %s", exc)
-        return "Sorry, I encountered an error. Please try again."

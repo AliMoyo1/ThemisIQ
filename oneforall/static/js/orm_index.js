@@ -1342,7 +1342,7 @@ window.ormSendChat=async function(){
     var d=await apiFetch('/orm/api/chat',{method:'POST',body:{message:msg}});
     var el=document.getElementById(tid);
     if(el)el.innerHTML=esc(d.reply||'No reply.').replace(/\n/g,'<br>');
-  }catch(e){var el2=document.getElementById(tid);if(el2)el2.textContent='Error — please try again.';}
+  }catch(e){var el2=document.getElementById(tid);if(el2)el2.textContent=(e&&e.message)||'Error: please try again.';}
   container.scrollTop=container.scrollHeight;
 };
 window.ormSendPromptChip=function(msg){

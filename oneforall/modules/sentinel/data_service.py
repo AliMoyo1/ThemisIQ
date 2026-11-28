@@ -1037,7 +1037,7 @@ def list_policies(search=None, status=None, policy_type=None, limit=500):
         sql += " AND status=%s"
         params.append(status)
     if policy_type:
-        sql += " AND type=%s"   # DB column is 'type', not 'policy_type'
+        sql += " AND COALESCE(policy_type, type)=%s"  # new rows store policy_type; older ones only the legacy type
         params.append(policy_type)
     sql += " ORDER BY review_date ASC LIMIT %s"
     params.append(limit)

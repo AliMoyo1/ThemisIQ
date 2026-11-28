@@ -139,7 +139,9 @@ def _envelope(db, user, definition_id, name, report_type, parameters, previous=N
         "limitations": list(built.limitations), "exclusions": built.exclusions, "complete": built.complete,
         "decision_status": snap.DECISION_STATUS, "narrative": None, "changes": None,
     }
-    if has_capability(user, "assurance.attention.view"):
+    # Needs attention is an organization's view (it refuses an author with no organization, such as the platform
+    # super admin): leave the section out rather than fail the whole report.
+    if has_capability(user, "assurance.attention.view") and user.get("org_id"):
         from modules.launcher.routes_dashboard import _attention_summary
         env["assurance"] = _attention_summary(db, user)
         env["assurance"]["scope_note"] = (

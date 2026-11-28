@@ -9,7 +9,7 @@ import logging
 
 from core.ai_client import (
     AIUnavailable, UNREADABLE_MESSAGE, answer_json, create_message, create_message_web_search,
-    is_configured, must_answer, provider_name, safe_json_parse, wrap_user_input as _u,
+    is_configured, must_answer, safe_json_parse, wrap_user_input as _u,
 )
 from config import settings
 from core.source_registry import horizon_domains
@@ -172,13 +172,13 @@ def _stub_board_narrative(stats: dict, appetite_status: list = None) -> str:
         f"of which {crit} are rated critical. {appetite_line}\n\n"
         "The Board is requested to note the current risk profile and approve the proposed treatment plans "
         "for any above-appetite exposures.\n\n"
-        f"*[Full AI narrative requires {provider_name()} API key to be configured.]*"
+        "*[The AI narrative is unavailable just now: the figures above come straight from the records. "
+        "Check the AI policy and provider settings on the admin pages.]*"
     )
 
 
 def chat(history: list, stats: dict = None) -> str:
-    if not is_configured():
-        return _stub_chat(history)
+    """The assistant's reply. Raises AIUnavailable or AIPolicyError rather than return a canned reply."""
     system = (
         "You are an Enterprise Risk Management expert embedded in ThemisIQ. "
         "Help the user with risk identification, scoring, treatment planning, "
@@ -188,19 +188,8 @@ def chat(history: list, stats: dict = None) -> str:
     )
     if stats:
         system += f"\n\nCurrent platform risk stats: {json.dumps(stats, default=str)}"
-    try:
+    with must_answer():
         return create_message(history, system=system, max_tokens=2048, feature="erm.chat")
-    except Exception as exc:
-        log.error("ERM chat failed: %s", exc)
-        return _stub_chat(history)
-
-
-def _stub_chat(history: list) -> str:
-    last = history[-1]["content"] if history else ""
-    return (
-        f"[ERM AI stub] I received: \"{last[:80]}...\". "
-        f"Configure {provider_name()} API key for full AI assistance."
-    )
 
 
 def generate_risk_statement(category: str, description: str) -> dict:

@@ -742,14 +742,29 @@ async def ask(question: str, user: Optional[dict] = None,
         "insufficient, respond with NOT_COVERED + JSON as described."
     )
 
+    from core.ai_policy import AIPolicyError
     try:
-        prior = list(conversation_history or [])[-6:]
+        # History comes from the browser: only user and assistant turns, so a client cannot add a system message.
+        prior = [
+            {"role": h["role"], "content": h["content"][:4000]}
+            for h in list(conversation_history or [])[-6:]
+            if isinstance(h, dict) and h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str)
+        ]
         msgs = prior + [{"role": "user", "content": user_msg}]
         raw_text, _meta = await _call_ai(
             _ASK_SYSTEM_PROMPT, user_msg, max_tokens=1200, messages=msgs,
             feature="aria.ask",
         )
         raw = raw_text.strip()
+    except AIPolicyError as exc:
+        # The organization's AI policy refused the call: say so in its own words, not "temporarily unavailable".
+        log.info("Ask ARIA refused by AI policy: %s", exc.reason)
+        return {
+            "success": False, "covered": False, "answer": "",
+            "citations": [], "nearest_owner": None, "framework": None,
+            "chunks_retrieved": len(chunks), "latency_ms": ms(),
+            "error": str(exc), "log_id": None,
+        }
     except RuntimeError as exc:
         log.exception("Ask ARIA runtime error during AI call")
         _msg = str(exc).lower()

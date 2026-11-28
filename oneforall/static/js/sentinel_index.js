@@ -619,7 +619,7 @@
       var today=new Date();today.setHours(0,0,0,0);
       var high=items.filter(function(r){return r.risk_level==='high'||r.risk_level==='critical';}).length;
       var dpiaGap=items.filter(function(r){return (r.dpia_required||r.risk_level==='high'||r.risk_level==='critical')&&!r.dpia_id;}).length;
-      var overdue=items.filter(function(r){return r.review_date&&new Date(r.review_date)<now;}).length;
+      var overdue=items.filter(function(r){return r.review_date&&new Date(r.review_date)<today;}).length;
       snPopulateTabStats('snRopaStats',[
         {label:'Total Activities',value:items.length,sub:'processing records'},
         {label:'High / Critical Risk',value:high,sub:'require attention',color:high>0?'var(--red)':null},
@@ -845,15 +845,20 @@
     try{
       var r=await apiFetch('/sentinel/api/ai/score-ropa/'+ropaId,{method:'POST'});
       var item=ropaCache.find(function(x){return x.id===ropaId;});
-      if(item&&r.risk_level)item.risk_level=r.risk_level;
-      if(item&&r.ai_risk_notes)item.ai_risk_notes=r.ai_risk_notes;
-      if(typeof showToast==='function')showToast('Risk scored: '+(r.risk_level||'updated'));
+      if(item&&r.risk_score)item.risk_level=r.risk_score;
+      if(item&&r.rationale)item.ai_risk_notes=r.rationale;
+      if(typeof showToast==='function')showToast('Risk scored: '+(r.risk_score||'updated'));
       snLoadRopa();
     }catch(e){
       btn.innerHTML=orig;btn.disabled=false;
-      if(typeof showToast==='function')showToast('AI scoring failed','error');
+      snAiFailed('AI scoring failed',e);
     }
   };
+
+  // Show why an AI request failed: the server's sentence (policy refusal, assistant unavailable, unusable answer).
+  function snAiFailed(label,e){
+    if(typeof showToast==='function')showToast(label+': '+((e&&e.message)||'please try again'),'error',8000);
+  }
 
   // AI score all unscored RoPAs
   window.snAiScoreAllRopa=async function(){
@@ -861,11 +866,14 @@
     if(!unscored.length){if(typeof showToast==='function')showToast('All activities already scored');return;}
     if(!confirm('AI score '+unscored.length+' unscored activit'+(unscored.length>1?'ies':'y')+'? This may take a moment.'))return;
     if(typeof showToast==='function')showToast('Scoring '+unscored.length+' activities...');
+    var failed=0,firstError=null;
     for(var i=0;i<unscored.length;i++){
-      try{await apiFetch('/sentinel/api/ai/score-ropa/'+unscored[i].id,{method:'POST'});}catch(e){}
+      try{await apiFetch('/sentinel/api/ai/score-ropa/'+unscored[i].id,{method:'POST'});}
+      catch(e){failed++;firstError=firstError||e;if(e&&e.status===403)break;}
     }
     snLoadRopa();
-    if(typeof showToast==='function')showToast('AI scoring complete');
+    if(failed)snAiFailed('AI scoring failed for '+failed+' of '+unscored.length,firstError);
+    else if(typeof showToast==='function')showToast('AI scoring complete');
   };
 
   // AI research for a DPIA
@@ -893,7 +901,7 @@
       snLoadDpia();
     }catch(e){
       btn.innerHTML=orig;btn.disabled=false;
-      if(typeof showToast==='function')showToast('Research failed','error');
+      snAiFailed('Research failed',e);
     }
   };
 
@@ -918,7 +926,7 @@
       snLoadDpia();
     }catch(e){
       btn.innerHTML=orig;btn.disabled=false;
-      if(typeof showToast==='function')showToast('Generation failed','error');
+      snAiFailed('Generation failed',e);
     }
   };
 
@@ -1186,8 +1194,8 @@
         var filtered=ropaRiskFilter?ropaCache.filter(function(x){return(x.risk_level||'low')===ropaRiskFilter;}):ropaCache;
         snRenderRopaRows(filtered);
       }
-    }).catch(function(){
-      if(typeof showToast==='function')showToast('Auto risk-scoring unavailable. Use the AI score button to score manually','warn');
+    }).catch(function(e){
+      if(typeof showToast==='function')showToast('Automatic risk scoring did not run: '+((e&&e.message)||'please try again')+' You can still score it with the AI score button.','warn',8000);
     });
   }
 
@@ -1333,7 +1341,7 @@
         '<button type="button" class="btn btn-sm btn-secondary" data-s="sc14c314" data-sn-click="document.getElementById(\'snLegalBasisSuggestion\').style.display=\'none\'">Dismiss</button>'+
         '</div>';
     }catch(e){
-      if(typeof showToast==='function')showToast('Legal basis suggestion failed','error');
+      snAiFailed('Legal basis suggestion failed',e);
     }
     btn.innerHTML=orig;btn.disabled=false;
   };
@@ -1618,7 +1626,7 @@
       ]
     });
     try{
-      var r=await apiFetch('/sentinel/api/ai/risks',{method:'POST',body:{activity:actType||'Data processing',regulation:reg,categories:cats}});
+      var r=await apiFetch('/sentinel/api/ai/risks',{method:'POST',body:{activity_type:actType||'Data processing',regulation:reg,data_categories:cats}});
       var risks=Array.isArray(r)?r:(r.risks||[]);
       trace.destroy();
       if(!risks.length){panel.innerHTML='<div data-s="s35dd0a1">No suggestions returned.</div>';btn.innerHTML=orig;btn.disabled=false;return;}
@@ -1927,7 +1935,7 @@
       trace.destroy();
       var traceEl=document.getElementById(traceId);
       if(traceEl) traceEl.remove();
-      container.insertAdjacentHTML('beforeend','<div class="chat-msg ai">Sorry, I encountered an error. Please try again.</div>');
+      container.insertAdjacentHTML('beforeend','<div class="chat-msg ai">'+esc((e&&e.message)||'Sorry, I encountered an error. Please try again.')+'</div>');
     }
     container.scrollTop=container.scrollHeight;
   };
@@ -2927,7 +2935,7 @@
     }catch(e){
       trace.destroy();
       status.style.background='rgba(220,38,38,.06)';status.style.color='var(--red)';
-      status.innerHTML='Generation failed: '+(e.message||'Unknown error');
+      status.textContent='Generation failed: '+(e.message||'Unknown error');
       document.querySelectorAll('#snGenNoticeModal button').forEach(function(b){b.disabled=false;});
     }
   };
@@ -2988,7 +2996,7 @@
     }catch(e){
       trace.destroy();
       status.style.background='rgba(220,38,38,.06)';status.style.color='var(--red)';
-      status.innerHTML='Draft failed: '+(e.message||'Unknown error');
+      status.textContent='Draft failed: '+(e.message||'Unknown error');
       document.querySelectorAll('#snDraftPolicyModal button').forEach(function(b){b.disabled=false;});
     }
   };

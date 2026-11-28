@@ -25,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 
 from config import settings
 from core.middleware import require_module, require_capability, check_ai_rate_limit, record_ai_call, log_audit
+from core.ai_client import AIUnavailable, UNREADABLE_MESSAGE
 from core.rbac import has_capability
 from core.report_kit import identity, respond
 from core.report_kit.identity import download_headers
@@ -662,6 +663,8 @@ async def api_breach_update(request: Request, breach_id: int):
 async def api_breach_delete(request: Request, breach_id: int):
     _scoped_or_404(request, "breach", breach_id)
     ds.delete_breach(breach_id)
+    from core.auto_children import retire_after_delete
+    retire_after_delete("sentinel", "breach", [breach_id])  # its risks, BCM incident and pending deadlines
     return JSONResponse({"ok": True})
 
 
@@ -1929,6 +1932,14 @@ async def api_jurisdiction_stats(request: Request):
     return JSONResponse({"items": ds.get_jurisdiction_stats(bu_scope=bu_scope_ids(request.state.user))})
 
 
+def _ai_unreadable(err: str):
+    """The assistant answered, but the answer could not be used. Nothing is saved; the person reads why.
+
+    Policy refusals and provider failures never reach here: call_ai raises them for the app-wide handlers."""
+    log.warning("Sentinel AI answer unusable: %s", err)
+    raise AIUnavailable(err if "approved legal basis" in err else UNREADABLE_MESSAGE, "unreadable")
+
+
 def _require_enacted_regulations(*keys):
     """Do not ask the provider to draft legal advice under a historical proposal."""
     from modules.sentinel.jurisdictions import JURISDICTION_RULES
@@ -1955,8 +1966,7 @@ async def api_ai_research(request: Request):
     from modules.sentinel.ai_service import ai_research
     text, err = await ai_research(activity, regulation, context, custom_instructions)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"research": text})
 
 
@@ -1974,8 +1984,7 @@ async def api_ai_generate(request: Request, dpia_id: int):
     from modules.sentinel.ai_service import ai_generate_full_dpia
     text, err = await ai_generate_full_dpia(dpia, custom_instructions)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     ds.update_dpia(dpia_id, {"ai_full_dpia": text})
     return JSONResponse({"content": text})
 
@@ -1997,8 +2006,7 @@ async def api_ai_risks(request: Request):
     from modules.sentinel.ai_service import ai_suggest_risks
     risks, err = await ai_suggest_risks(activity, regulation, categories)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"risks": risks})
 
 
@@ -2014,8 +2022,7 @@ async def api_ai_score_ropa(request: Request, ropa_id: int):
     from modules.sentinel.ai_service import ai_score_ropa
     result, err = await ai_score_ropa(entry)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     update_data = {
         "risk_level": result.get("risk_score", "medium"),
         "ai_risk_notes": result.get("rationale", ""),
@@ -2044,8 +2051,7 @@ async def api_ai_suggest_legal_basis(request: Request):
     from modules.sentinel.ai_service import ai_suggest_legal_basis
     result, err = await ai_suggest_legal_basis(purpose, regulation, activity_name, special_categories)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, err if "approved legal basis" in err else "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse(result)
 
 
@@ -2061,8 +2067,7 @@ async def api_ai_breach_impact(request: Request, breach_id: int):
     from modules.sentinel.ai_service import ai_assess_breach
     text, err = await ai_assess_breach(breach)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     ds.update_breach(breach_id, {"ai_assessment": text})
     return JSONResponse({"assessment": text})
 
@@ -2079,8 +2084,7 @@ async def api_ai_dsr_draft(request: Request, dsr_id: int):
     from modules.sentinel.ai_service import ai_draft_dsr_response
     text, err = await ai_draft_dsr_response(dsr)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     ds.update_dsr(dsr_id, {"ai_draft": text})
     return JSONResponse({"draft": text})
 
@@ -2101,8 +2105,7 @@ async def api_ai_privacy_notice(request: Request):
     from modules.sentinel.ai_service import ai_generate_privacy_notice
     text, err = await ai_generate_privacy_notice(body)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"notice": text})
 
 
@@ -2120,8 +2123,7 @@ async def api_ai_vendor_check(request: Request, vendor_id: int):
     from modules.sentinel.ai_service import ai_vendor_check
     text, err = await ai_vendor_check(vendor)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     ds.update_vendor(vendor_id, {"ai_assessment": text})
     return JSONResponse({"assessment": text})
 
@@ -2143,8 +2145,7 @@ async def api_ai_chat(request: Request):
     from modules.sentinel.ai_service import ai_chat
     text, err = await ai_chat(message, regulation=regulation, history=history)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"response": text})
 
 
@@ -2163,8 +2164,7 @@ async def api_ai_gap_analysis(request: Request):
     from modules.sentinel.ai_service import ai_gap_analysis
     text, err = await ai_gap_analysis(reg_from, reg_to, activities)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"analysis": text})
 
 
@@ -2192,6 +2192,5 @@ async def api_ai_generate_policy(request: Request):
     from modules.sentinel.ai_service import ai_chat
     text, err = await ai_chat(user_msg, regulation=regulation)
     if err:
-        log.error("AI service error: %s", err)
-        raise HTTPException(500, "AI processing failed")
+        _ai_unreadable(err)
     return JSONResponse({"content": text})

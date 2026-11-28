@@ -35,7 +35,7 @@ def test_orm_static_event_controls_load_from_external_script(live_app, page, log
     assert "script-src-attr 'none'" in policy
     assert "script-src 'unsafe-inline'" not in policy
     page.locator("#ormEvtBody tr").first.wait_for()
-    assert page.locator("script[src='/static/js/orm_index.js']").count() == 1
+    assert page.locator("script[src^='/static/js/orm_index.js']").count() == 1
     assert page.locator("[onclick],[onchange],[oninput],[onblur],[onkeydown]").count() == 0
 
     page.locator("#evtStatusBar button[data-val='open']").click()

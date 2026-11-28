@@ -190,6 +190,9 @@ def _can_approve_policy(user, doc):
     """
     if not has_capability(user, "aria.policy.approve"):
         return False
+    # The account that created the document (owner_user_id) never approves it, whatever the free-text owner says.
+    if doc.get("owner_user_id") is not None and int(doc["owner_user_id"]) == int(user["id"]):
+        return False
     doc_owner = (doc.get("owner") or "").strip().lower()
     uname = (user.get("username") or "").strip().lower()
     fname = (user.get("full_name") or "").strip().lower()
@@ -1319,14 +1322,23 @@ async def update_document(request: Request, doc_id: str,
                 return JSONResponse({
                     "error": "This document has a pending approval; metadata is locked until it is decided.",
                 }, 409)
-        elif status == "Approved" and status != doc.get("status"):
+        approval_fields = []
+        if not is_managed and status == "Approved" and status != doc.get("status"):
             if not _can_approve_policy(user, doc):
                 return JSONResponse({
                     "error": "You cannot approve this document. "
                              "Policy authors cannot approve their own drafts."
                 }, 403)
+            # The approval itself is the record: who approved it and when, not a free-text field anyone can type.
+            approver = user.get("full_name") or user.get("username")
+            approval_fields = [("reviewed_by=%s", user["id"]), ("reviewed_at=%s", datetime.now().isoformat())]
+        else:
+            approver = None  # Never typed in: only an approval names the approver.
 
         updates, params = [], []
+        for clause, val in approval_fields:
+            updates.append(clause)
+            params.append(val)
         for field, val in [
             ("title", title), ("status", status), ("version", version),
             ("owner", owner), ("approver", approver),
@@ -1357,7 +1369,7 @@ async def update_document(request: Request, doc_id: str,
                 )
                 db.commit()
 
-            log_audit(user, "aria", "Updated document " + doc_id,
+            log_audit(user, "aria", ("Approved document " if approval_fields else "Updated document ") + doc_id,
                       "document", doc["id"], doc_id)
 
             # Auto-attach to GRID when control_ref changes or status becomes Approved

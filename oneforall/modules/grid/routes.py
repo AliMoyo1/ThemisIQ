@@ -486,7 +486,13 @@ async def api_audits_update(request: Request, aid: int):
 @require_capability("grid.audit.delete")
 async def api_audits_delete(request: Request, aid: int):
     _audit_in_scope_or_404(request, aid)
+    if ds.audit_is_signed_or_locked(aid):
+        raise HTTPException(
+            409, "A signed or locked audit is a retained record. Revoke its sign-offs first if it must be removed.")
+    nc_ids = ds.nc_ids_for_audit(aid)
     ds.delete_audit(aid)
+    from core.auto_children import retire_after_delete
+    retire_after_delete("grid", "non_conformance", nc_ids)
     ds.log_activity(_uid(request), "delete_audit", "grid_audits", aid)
     return JSONResponse({"ok": True})
 
@@ -1372,6 +1378,8 @@ async def api_ncs_update(request: Request, ncid: int):
 async def api_ncs_delete(request: Request, ncid: int):
     if not ds.delete_nc(ncid, bu_scope=bu_scope_ids(request.state.user)):
         raise HTTPException(404, "Non-conformance not found")
+    from core.auto_children import retire_after_delete
+    retire_after_delete("grid", "non_conformance", [ncid])  # its escalation and ERM risks
     ds.log_activity(_uid(request), "delete_nc", "grid_non_conformances", ncid)
     return JSONResponse({"ok": True})
 
@@ -2620,7 +2628,10 @@ async def api_audit_signoff(request: Request, aid: int):
     if role not in ("lead", "reviewer"):
         raise HTTPException(400, "role must be 'lead' or 'reviewer'")
     _audit_in_scope_or_404(request, aid)
-    sid = ds.sign_off_audit(aid, _uid(request), role, body.get("comment"))
+    try:
+        sid = ds.sign_off_audit(aid, _uid(request), role, body.get("comment"))
+    except ds.SignoffConflict as exc:
+        raise HTTPException(409, str(exc))
     if sid is None:
         raise HTTPException(
             409,

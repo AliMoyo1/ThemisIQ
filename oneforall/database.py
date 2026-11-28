@@ -10,6 +10,7 @@ import os
 import re
 import threading
 import datetime as _dt
+import decimal as _decimal
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -153,13 +154,19 @@ def _get_pg_pool() -> "psycopg2.pool.ThreadedConnectionPool":
 
 
 def _pg_normalise_value(v):
-    """Convert PostgreSQL datetime/date/timedelta to ISO strings, matching SQLite TEXT output."""
+    """Convert PostgreSQL datetime/date/timedelta to ISO strings, matching SQLite TEXT output, and NUMERIC (Decimal)
+    to int or float as SQLite returns them: AVG, ROUND and NUMERIC columns come back as Decimal from psycopg2, which
+    the JSON responses cannot serialise (the ERM dashboard answered 500 on PostgreSQL)."""
     if isinstance(v, _dt.datetime):
         return v.isoformat(sep=' ')[:19]
     if isinstance(v, _dt.date):
         return v.isoformat()
     if isinstance(v, _dt.timedelta):
         return str(v)
+    if isinstance(v, _decimal.Decimal):
+        if not v.is_finite():
+            return float(v)
+        return int(v) if v.as_tuple().exponent >= 0 else float(v)
     return v
 
 
@@ -7206,6 +7213,20 @@ _COLUMN_MIGRATIONS = [
         ("sentinel_policies", "approved_date", "TEXT"),
         ("sentinel_policies", "next_review",   "TEXT"),
         ("sentinel_policies", "tags",          "TEXT"),
+        # ── S-6b (2026-11-28): fields the create helpers have always written but no table had, so creating a
+        #    transfer, retention rule, security measure, policy or privacy notice failed on every database ──
+        ("sentinel_transfers", "recipient_name", "TEXT"),
+        ("sentinel_transfers", "safeguard",      "TEXT"),
+        ("sentinel_transfers", "regulation",     "TEXT DEFAULT 'GDPR'"),
+        ("sentinel_retention", "disposal_method", "TEXT"),
+        ("sentinel_retention", "owner",           "TEXT"),
+        ("sentinel_security_measures", "owner",   "TEXT"),
+        ("sentinel_policies", "policy_type",      "TEXT"),
+        ("sentinel_policies", "description",      "TEXT"),
+        ("sentinel_privacy_notices", "regulation",     "TEXT DEFAULT 'GDPR'"),
+        ("sentinel_privacy_notices", "audience",       "TEXT"),
+        ("sentinel_privacy_notices", "content",        "TEXT"),
+        ("sentinel_privacy_notices", "published_date", "TEXT"),
         # ── S-7: sentinel_training — individual attendance record fields ──
         ("sentinel_training", "training_name",   "TEXT"),
         ("sentinel_training", "training_type",   "TEXT"),

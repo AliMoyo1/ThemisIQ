@@ -10,7 +10,7 @@ from core.outbound_http import validate_outbound_url, OutboundURLError
 from core.webhooks import send_test_ping
 from core.middleware import check_rate_limit, record_failed_login
 from database import insert_returning_id, tenant_context
-from modules.sentinel.data_service import get_setting, set_setting  # org policy
+from modules.sentinel.data_service import get_setting  # org policy (read); writes use _save_mfa_policy
 from modules.launcher._route_helpers import (
     _JSONResp, _require_cap, require_auth, has_capability, log_audit,
     get_db, hash_password, shell_ctx, templates, shell_templates, secrets,
@@ -1957,6 +1957,22 @@ async def api_security_settings_get(request: Request):
     return _JSONResp({"security": {"require_mfa": policy}})
 
 
+def _save_mfa_policy(policy: str) -> None:
+    """Store the organization's MFA requirement. Sentinel's set_setting only accepts Privacy-owned keys, so saving
+    this policy through it failed with a 500 for every administrator."""
+    if policy not in _VALID_MFA_POLICIES:
+        raise ValueError("Unknown MFA policy")
+    db = get_db()
+    try:
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES(%s,%s) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("security.require_mfa", policy),
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
 @router.put("/api/admin/security-settings")
 @_require_cap("platform.manage_users")
 async def api_security_settings_put(request: Request):
@@ -1976,7 +1992,7 @@ async def api_security_settings_put(request: Request):
             status_code=400,
         )
     policy = policy.strip().lower()
-    set_setting("security.require_mfa", policy)
+    _save_mfa_policy(policy)
     log_audit(request.state.user, "platform", "security_settings_updated",
               details=f"security.require_mfa={policy}")
     return _JSONResp({"ok": True, "security": {"require_mfa": policy}})

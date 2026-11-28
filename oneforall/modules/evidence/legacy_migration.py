@@ -16,9 +16,13 @@ from modules.evidence.scope import evidence_scope_sql
 from modules.governance.entity_scope import entity_scope_sql
 
 
+class LegacyAccessDenied(PermissionError):
+    """The person may not reconcile these records; main.py answers it with a 403, not a 500."""
+
+
 def _require(user: dict, capability: str) -> int:
     if not has_capability(user, capability) or not user.get("org_id"):
-        raise PermissionError("You cannot reconcile these records")
+        raise LegacyAccessDenied("You cannot reconcile these records")
     return user["org_id"]
 
 
