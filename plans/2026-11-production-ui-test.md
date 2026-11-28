@@ -187,6 +187,8 @@ Owner request in chat: "check the results from the test records, start the fixes
 | F-DEC | New, found by the crawl (P22): ERM dashboard 500 on PostgreSQL | psycopg2 returns NUMERIC/AVG/ROUND as `Decimal`, which JSON cannot serialise. The PG row wrapper now returns int or float as SQLite does, for every endpoint. | `test_postgresql_numeric_values_*` |
 | F-NN | New, found by the crawl (P23): a missing required field was a 500 | App-wide: a NOT NULL violation (PostgreSQL or SQLite) is a 400 that names the field. 30 create routes in ERM, ORM, Sentinel and Readiness reached the database with an empty body. | `test_a_missing_required_field_*` |
 | F-LEG | New, found by the crawl (P24): legacy evidence refusal was a 500 | The legacy reconciliation refusal is its own exception, answered with 403 app-wide (5 routes in GRID, BCM and the Vault). | `test_legacy_evidence_refusal_*` |
+| F-RPT | New, found by crawl 4 (P25): reports failed when run by the org-less platform super admin | The report envelope added the Needs Attention summary for anyone with the capability, but that view refuses an author with no organization, so the whole report (and the executive summary) failed with 500. The section is now left out for an author without an organization. | crawl 5 |
+| F-UNIQ | New, found by crawl 4 (P26): a duplicate value was a 500 on PostgreSQL | App-wide: a unique violation is a 409 "already exists" (SQLite already answered 409 through F-NN's handler). Seen on framework controls with a repeated reference. | crawl 5 |
 | F-CACHE | Browsers keep old scripts for 7 days | Version tags on the changed scripts: `sentinel_index.js?v=2`, `grid_index.js?v=2`, `bcm_index.js?v=2`, `orm_index.js?v=2`, `shell_telemetry.js?v=2`. | `test_changed_page_scripts_*` |
 
 Decisions (chat confirmation, not sign-off):
@@ -209,6 +211,30 @@ Decisions (chat confirmation, not sign-off):
   - Cost: none expected.
   - Change: `bind_users_to_default_org` in `main.py`.
   - Owner: run the read-only check before deploying (handoff below).
+
+### Real-PostgreSQL crawl (2026-11-28)
+
+The real app (startup, migrations, schedulers) runs against a throwaway PostgreSQL 18 container. The script is `pg_crawl.py` in the session scratchpad, not committed.
+
+Personas:
+- the platform super admin;
+- org admin, DPO, compliance manager, risk owner, BCM manager, audit lead, external auditor and employee, in a business unit;
+- a second organization created through `/super-admin/api/orgs`, with its own super admin by role.
+
+Records are seeded through the app's own API, one per module. Then:
+- every one of the 1,309 routes is called with GET by every persona;
+- every POST and PUT gets an empty body, and every DELETE a non-existent id, by every role that can write.
+
+| Run | Code | Server errors (5xx) | Notes |
+| --- | --- | --- | --- |
+| crawl 2 | before F-SEN | 0 on GET, 2 AI 503 | Seeding refused: the seeding persona lacked module rights, so this measured only empty pages. |
+| crawl 3 | commit 06cd729d minus later fixes | 135 (50 of them designed AI 503s) | Found F-MFA, F-SEN, F-DEC, F-NN, F-LEG. |
+| crawl 4 | plus F-SEN, F-DEC, F-NN, F-LEG, F-MFA | 16 | Remaining: designed AI answers (no key locally), F-RPT, F-UNIQ. |
+| crawl 5 | plus F-RPT, F-UNIQ | 11, all designed AI answers | No unhandled exception on any route for any persona. The 11 are AI features explaining themselves with no key in the local copy ("not configured", "AI features require an organization context", "an administrator must approve your organization's AI policy"). GRID and BCM answer some of these with 502 where 503 or 403 would be more exact; the sentence shown is correct (low, left as is). |
+
+Confirmed on PostgreSQL in crawl 4:
+- the platform super admin has `org_id=None` after startup;
+- an organization's own super admin created through the super-admin route keeps `org_id=2` with `is_super_admin=0`.
 
 ## Change log
 
@@ -251,4 +277,3 @@ Decisions (chat confirmation, not sign-off):
 | Tier 3 | BCM exercise 2 "ZZ TEST 2026-11-24 tabletop", completed awaiting review, and its action task 25 | 2 / 25 | KEPT: started exercises cannot be deleted or cancelled. Task marked done. Owner can leave it as a labelled test record. |
 | Tier 3 | Report runs 14 to 31 | 14-31 | Scheduled for deletion on 2026-12-25 (the earliest allowed is 30 days) |
 | Platform | Auto-created tasks: "BREACH: ZZ TEST... incident", "BREACH RESPONSE: ZZ TEST... breach", "Review evidence for: ZZ TEST... policy", "Address finding: ZZ TEST finding" | various | Removed 2026-11-24 |
-

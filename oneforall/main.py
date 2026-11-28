@@ -711,11 +711,20 @@ def _missing_required(request: Request, column: str):
 
 
 try:
-    from psycopg2.errors import ForeignKeyViolation as _PgForeignKeyViolation, NotNullViolation as _PgNotNullViolation
+    from psycopg2.errors import (
+        ForeignKeyViolation as _PgForeignKeyViolation, NotNullViolation as _PgNotNullViolation,
+        UniqueViolation as _PgUniqueViolation,
+    )
 
     @app.exception_handler(_PgForeignKeyViolation)
     async def pg_foreign_key_handler(request: Request, exc: Exception):
         return _foreign_key_conflict(request, exc)
+
+    @app.exception_handler(_PgUniqueViolation)
+    async def pg_unique_handler(request: Request, exc: Exception):
+        log.warning("Duplicate value on %s %s", request.method, request.url.path)
+        detail = "A record with the same identifying value already exists."
+        return JSONResponse(status_code=409, content={"ok": False, "detail": detail, "error": detail})
 
     @app.exception_handler(_PgNotNullViolation)
     async def pg_not_null_handler(request: Request, exc: Exception):
