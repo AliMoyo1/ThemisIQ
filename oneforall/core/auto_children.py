@@ -23,7 +23,7 @@ def _note(module: str, etype: str, eid: int) -> str:
 def retire_auto_children(db, module: str, etype: str, eid: int) -> dict:
     """Close or remove what was created automatically from (module, etype, eid). The caller commits."""
     note = _note(module, etype, eid)
-    done = {"risks": 0, "erm_risks": 0, "incidents": 0, "obligations_removed": 0, "obligations_noted": 0}
+    done = {"risks": 0, "enterprise_risks": 0, "incidents": 0, "obligations_removed": 0, "obligations_noted": 0}
 
     done["risks"] = db.execute(
         "UPDATE risk_register SET status='closed', description=COALESCE(description,'') || %s, "
@@ -34,7 +34,7 @@ def retire_auto_children(db, module: str, etype: str, eid: int) -> dict:
 
     # ERM keeps the source id only (source_risk_id): a Sentinel breach, a GRID non-conformance or a BCM incident.
     if (module, etype) in {("sentinel", "breach"), ("grid", "non_conformance"), ("bcm", "incident")}:
-        done["erm_risks"] = db.execute(
+        done["enterprise_risks"] = db.execute(
             "UPDATE erm_enterprise_risks SET status='closed', description=COALESCE(description,'') || %s, "
             "updated_at=CURRENT_TIMESTAMP "
             "WHERE source_module=%s AND source_risk_id=%s AND status <> 'closed'",

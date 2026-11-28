@@ -231,7 +231,7 @@ def test_p19_records_created_from_a_deleted_breach_are_closed_or_removed(test_db
                         status="pending", notes=f"Auto-created from Sentinel breach #{breach}2: 'y'.")
     done = retire_auto_children(db, "sentinel", "breach", breach)
     db.commit()
-    assert done == {"risks": 1, "erm_risks": 1, "incidents": 1, "obligations_removed": 1, "obligations_noted": 1}
+    assert done == {"risks": 1, "enterprise_risks": 1, "incidents": 1, "obligations_removed": 1, "obligations_noted": 1}
     get = lambda t, i: db.execute(f"SELECT * FROM {t} WHERE id=%s", (i,)).fetchone()  # noqa: E731
     assert get("risk_register", risk)["status"] == "closed" and "was deleted" in get("risk_register", risk)["description"]
     assert get("risk_register", other)["status"] == "open"
@@ -241,7 +241,7 @@ def test_p19_records_created_from_a_deleted_breach_are_closed_or_removed(test_db
     assert "was deleted" in get("erm_regulatory_obligations", acted)["notes"]
     assert get("erm_regulatory_obligations", unrelated) is not None, "#41 must not match #412"
     assert retire_auto_children(db, "sentinel", "breach", breach) == {
-        "risks": 0, "erm_risks": 0, "incidents": 0, "obligations_removed": 0, "obligations_noted": 0}
+        "risks": 0, "enterprise_risks": 0, "incidents": 0, "obligations_removed": 0, "obligations_noted": 0}
 
 
 # ── A delete that other records still need is a 409, not a 500 ────────────────────────────────────────────────────
