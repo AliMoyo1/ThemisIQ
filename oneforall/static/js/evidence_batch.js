@@ -43,10 +43,17 @@
     return node;
   };
   const edit = (row, name, value) => {
+    const previousScope = row.scope;
     row[name] = value;
     row[`${name}Edited`] = true;
     if (name === 'scope') {
-      if (value) keep(row);
+      if (previousScope !== value && row.stagedId) {
+        const oldId = row.stagedId;
+        row.stagedId = null;
+        ApiClient.request(`/evidence/api/batch/staged/${oldId}/discard`, {
+          method: 'POST', actionId: 'evidence.batch_discard'
+        }).catch(() => {});
+      }
       row.replaceId = '';
       row.replaceVerified = null;
       row.versionResults = [];
@@ -55,32 +62,38 @@
       row.controlCandidates = [];
       row.controlSelections = [];
       if (row.state === 'duplicate') row.state = 'staged';
+      row.message = value ? 'Waiting for review' : 'Choose a filing scope first.';
     }
     row.reviewed = false;
     refresh();
+    if (name === 'scope' && value && previousScope !== value) keep(row);
   };
   // A file is kept on the server as soon as it has a filing scope (plan 22, C10), so a reload or a lost connection
   // loses nothing. The server checks it as an upload would; a file that fails is quarantined and cannot be filed.
   async function keep(row) {
     if (row.stagedId || row.keeping || !row.scope || !(row.file instanceof Blob) || row.file.size > 100 * 1024 * 1024) return;
+    const scope = row.scope;
     row.keeping = true;
-    const body = new FormData(); body.append('file', row.file); body.append('filing_scope', row.scope);
+    const body = new FormData(); body.append('file', row.file); body.append('filing_scope', scope);
     try {
       const kept = await ApiClient.request('/evidence/api/batch/staged', {method: 'POST', body, timeoutMs: 120000,
         actionId: 'evidence.batch_stage'});
-      if (!rows.includes(row) || ['uploading', 'uploaded'].includes(row.state)) {
+      if (!rows.includes(row) || scope !== row.scope || ['uploading', 'uploaded'].includes(row.state)) {
         ApiClient.request(`/evidence/api/batch/staged/${kept.id}/discard`, {method: 'POST', actionId: 'evidence.batch_discard'}).catch(() => {});
         return;
       }
       row.stagedId = kept.id;
       if (kept.status === 'quarantined') {
         row.state = 'failed'; row.reviewed = false; row.message = `Quarantined: ${kept.reason} It cannot be filed.`;
-      } else if (row.state === 'staged') row.message = 'Kept on the server until you file it. Review before filing.';
+      } else if (row.state === 'staged' && row.message === 'Waiting for review')
+        row.message = 'Kept on the server until you file it. Review before filing.';
     } catch (error) {
-      if (rows.includes(row) && row.state === 'staged') row.message = error.detail || 'Could not keep a server copy. Keep this page open until you file it.';
+      if (rows.includes(row) && scope === row.scope && row.state === 'staged')
+        row.message = error.detail || 'Could not keep a server copy. Keep this page open until you file it.';
     } finally {
       row.keeping = false;
       refresh();
+      if (rows.includes(row) && scope !== row.scope && row.scope && !row.stagedId) keep(row);
     }
   }
   function restoredRow(item) {

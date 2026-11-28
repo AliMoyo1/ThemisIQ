@@ -140,6 +140,38 @@ def test_batch_extracts_reviewable_source_anchored_docx_suggestions(login_as, li
     expect(page.locator("#ebUpload")).to_be_disabled()
 
 
+def test_late_staging_response_cannot_restore_a_cleared_filing_scope(login_as, live_app):
+    page = login_as("compliance_manager")
+    page.goto(f"{live_app}/evidence/batch/")
+    expect(page.locator("#ebSummary")).to_contain_text("Choose files")
+    page.evaluate("""() => {
+      const request = window.ApiClient.request.bind(window.ApiClient);
+      window.ApiClient.request = (url, options) => {
+        if (url === '/evidence/api/batch/staged' && options?.method === 'POST') {
+          return new Promise((resolve, reject) => {
+            request(url, options).then(result => { window.releaseStaging = () => resolve(result); }, reject);
+          });
+        }
+        return request(url, options);
+      };
+    }""")
+    page.locator("#ebFiles").set_input_files({
+        "name": "stale-scope.txt", "mimeType": "text/plain", "buffer": b"synthetic scope switch"
+    })
+    scope = page.get_by_label("Filing scope")
+    if not scope.input_value():
+        scope.select_option(index=1)
+    page.wait_for_function("() => typeof window.releaseStaging === 'function'")
+    scope.select_option("")
+    expect(page.locator("#ebQueue .eb-state")).to_contain_text("Choose a filing scope first")
+    with page.expect_response(lambda response: "/evidence/api/batch/staged/" in response.url
+                              and response.url.endswith("/discard") and response.request.method == "POST"):
+        page.evaluate("() => window.releaseStaging()")
+    expect(page.locator("#ebQueue .eb-state")).to_contain_text("Choose a filing scope first")
+    page.reload()
+    expect(page.locator("#ebQueue .eb-row")).to_have_count(0)
+
+
 def test_batch_control_suggestion_is_selected_and_linked_pending(login_as, live_app):
     import database
 
