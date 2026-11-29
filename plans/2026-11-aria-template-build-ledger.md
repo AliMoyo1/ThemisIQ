@@ -57,6 +57,12 @@ by a clean renderer that never opens the uploaded file. This is the fix for the 
 | 2026-11-29 | 29 extraction, intake, permission, registry and ARIA files | 3 failures (two upload tests sent fake bytes, one protocol test expected the old reply), fixed; rerun of those files passed |
 | 2026-11-29 | Capability inventory check | matches |
 | 2026-11-29 | `node --check` on the three changed scripts | pass |
+| 2026-11-29 | Real-PostgreSQL lane (PG18, own container), with the new template review test | 103 passed |
+| 2026-11-29 | Full backend suite | 3,621 passed, 104 skipped, 5 errors: the readiness rule fixture built a draft with an unreviewed template; fixed (500ab533), `test_readiness_rules.py` 17 passed |
+| 2026-11-29 | Full browser suite (`tests/ui`) after the fix | 834 passed, 2 skipped, exit 0 (48 min) |
+| 2026-11-29 | PDF look of a rendered document | Not checked on this laptop (no converter installed); the production preview service converts it |
+
+PR 58 (base of this branch) merged 2026-11-29 19:42 CAT as f420fbab on the owner's go-ahead, after CI passed on 4badcd29.
 
 ## Inventory (spec slice A step 1)
 
