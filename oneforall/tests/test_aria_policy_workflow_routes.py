@@ -28,6 +28,7 @@ import core.middleware as middleware
 from modules.aria import policy_workflow_service as svc
 from modules.aria import policy_storage as storage
 from modules.aria import policy_preview as preview
+from tests.aria_template_helpers import approve_template_designs
 
 
 def _run(coro):
@@ -157,6 +158,7 @@ def test_build_route_does_not_raise_a_cross_thread_sqlite_error(real_file_db, _m
         "VALUES ('T1', 't1.docx', 't1.docx', 1, 1)"
     )
     db.commit()
+    approve_template_designs(db)
     template_id = db.execute("SELECT id FROM aria_doc_templates WHERE file_path='t1.docx'").fetchone()["id"]
 
     author = _actor(db, 1)

@@ -56,7 +56,8 @@ def test_worker_rejects_unsafe_docx_without_echoing_source():
     reply = io.BytesIO()
     assert protocol.serve_once(io.BytesIO(struct.pack("!I", len(header)) + header + source), reply) == 0
     result = json.loads(reply.getvalue()[4:])
-    assert result == {"error": "invalid_document"}
+    # The reply names why with a fixed code only (used to tell a person what to fix), never the document's text.
+    assert result == {"error": "invalid_document", "code": "INVALID_TEMPLATE"}
     assert b"private policy text" not in reply.getvalue()
 
 

@@ -7045,6 +7045,18 @@ _COLUMN_MIGRATIONS = [
         ("aria_doc_templates", "is_active", "INTEGER NOT NULL DEFAULT 1"),
         ("aria_doc_templates", "file_sha256", "TEXT"),
         ("aria_doc_templates", "updated_at", "TEXT"),
+        # Design profile review (plans/2026-11-aria-template-build-ledger.md). design_state NULL is a template
+        # uploaded before design review existed; new drafts cannot use it until it is extracted and approved.
+        ("aria_doc_templates", "design_state", "TEXT"),
+        ("aria_doc_templates", "profile_json", "TEXT"),
+        ("aria_doc_templates", "profile_sha256", "TEXT"),
+        ("aria_doc_templates", "profile_issues_json", "TEXT"),
+        ("aria_doc_templates", "extractor_version", "INTEGER"),
+        ("aria_doc_templates", "preview_path", "TEXT"),
+        ("aria_doc_templates", "preview_sha256", "TEXT"),
+        ("aria_doc_templates", "reviewed_by", "INTEGER REFERENCES users(id)"),
+        ("aria_doc_templates", "reviewed_at", "TEXT"),
+        ("aria_doc_templates", "review_note", "TEXT"),
         # PLAN-35: version-keyed evidence references (nullable; legacy evidence
         # keeps its existing path, a typed reference takes precedence when present)
         ("evidence_items", "aria_policy_version_id", "INTEGER REFERENCES aria_policy_versions(id)"),

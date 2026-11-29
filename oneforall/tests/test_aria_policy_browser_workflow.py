@@ -25,7 +25,7 @@ def test_aria_policy_workflow_browser_state_machine():
 
 
 def test_workflow_asset_version_is_bumped_on_every_page_that_loads_it():
-    expected = '/static/js/aria_policy_workflow.js?v=4'
+    expected = '/static/js/aria_policy_workflow.js?v=5'
     for relative_path in (
         "modules/aria/templates/ai_generator.html",
         "modules/aria/templates/documents.html",
@@ -33,4 +33,4 @@ def test_workflow_asset_version_is_bumped_on_every_page_that_loads_it():
     ):
         template = (ROOT / relative_path).read_text(encoding="utf-8")
         assert expected in template
-        assert '/static/js/aria_policy_workflow.js?v=3' not in template
+        assert '/static/js/aria_policy_workflow.js?v=4' not in template

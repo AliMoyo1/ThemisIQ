@@ -1,0 +1,72 @@
+# ARIA template design build: ledger
+
+Spec: `plans/2026-11-aria-template-design-extraction.md` (Codex, 2026-11-29). This ledger records what is built, the
+decisions taken where the spec leaves a choice, and every change as it is made.
+
+Branch: `claude/aria-template-design`, stacked on PR 58 (`codex/audit-post57-gaps-2026-11-28`). Started 2026-11-29 on
+the owner's go-ahead ("start the aria template build").
+
+## Open-source research
+
+Done in the spec (section 3): python-docx (MIT, already pinned 1.1.0) is reused; docxtpl (LGPL, runs expressions in
+uploaded files) and docxcompose (keeps the sample front matter that caused the incident) are rejected; Word content
+controls are kept for the later mapped-layout mode. No new package is added by this build.
+
+## Scope of this first release
+
+Design profile mode, end to end: upload, isolated extraction, review, preview, approval, and generated drafts rendered
+by a clean renderer that never opens the uploaded file. This is the fix for the incident (T01).
+
+## Decisions (owner said "go with recommendations"; chat confirmation, not sign-off)
+
+| ID | Decision | Why | Cost | How to change |
+| --- | --- | --- | --- | --- |
+| D1 | Mapped layout mode (spec slice C steps 4 to 6) is deferred to a later release. | The spec calls it advanced; design profile alone fixes the incident and is far smaller to make safe. | A curated Word layout cannot be kept exactly; only its look is reused. | Build slice C 4 to 6 on top of this profile and renderer. |
+| D2 | A template row is the version. Its profile is fixed once approved; a correction is a new upload. No separate `aria_template_versions` table. | Same guarantees (immutable approved profile, history kept, retire not delete) with columns on the existing table, no second identity to keep in step. | No version chain under one template name: a corrected template is a new row. | Add the versions table and point drafts at it; the columns move across one to one. |
+| D3 | The logo is not carried over in this release. | The spec requires a rights check and per-organization use before a logo is reused; that is a separate review step. | Generated documents carry no logo from the template. | Add the reviewed-logo step (spec slice B step 5) and pass the approved PNG to the renderer. |
+| D4 | Approving a template design needs a new capability, `aria.template.approve` (super admin, compliance manager, policy approver), and the approver must not be the uploader. | The spec separates template approval from document approval; the four-eyes rule matches policy approval since PR 57. | A one-person organization cannot approve its own templates. | Change the role set in `core/rbac.py`, or drop the uploader check in the review route. |
+| D5 | New generated drafts need an approved design profile. Existing templates show "Needs design review" and are converted by running extraction on the stored file and approving it. | The old merge keeps sample text; leaving it selectable would keep the incident possible. | After deploy, each existing template must be reviewed once before drafts can use it. | Allow unreviewed templates in `build_draft` (not recommended). |
+| D6 | Stricter package checks (external images, remote templates, frames, sub-documents, OLE links) apply to template uploads only; ordinary hyperlinks are allowed. Duplicate ZIP names are refused everywhere. | Policy imports may legitimately hold linked content and are rendered by the separate preview worker; templates are never rendered, so refusing their external parts costs nothing. | none for users | Move the check into `validate_docx_stream` to apply it to imports. |
+| D7 | The leftover-label check compares the output against every framework name the platform knows, not against text read from the sample. | The renderer never reads sample text, and the profile stores no text, so a source-independent check is both possible and stronger. | A policy body that legitimately names another framework shows a warning the reviewer reads. | Extend `residue_issues` with source-observed labels if mapped layout arrives. |
+| D8 | The legacy "apply template" action on uploaded documents now applies the approved design (page, fonts, colours, tables) to the document itself, without the template's cover or text. | The old merge inserted the sample body; restyling keeps the document's own words. | The template's cover page is no longer added. | none planned |
+
+## Change log
+
+| When (CAT) | Change |
+| --- | --- |
+| 2026-11-29 | Ledger created; inventory below. |
+| 2026-11-29 | `policy_template_profile.py` (new): `extract_profile` (worker only; lxml with entities, network and DTDs off; part size and node caps) reads page, theme colours and fonts, the body/title/subtitle/heading 1-3/caption styles through `basedOn` and document defaults, table borders and header fill, header title and footer page number; never text. `validate_profile` is the strict schema (allowlisted keys, ranges, six digit colours, safe font names, 16 KB cap). Issues: text boxes, shapes, SmartArt, charts, tracked changes, content controls, extra sections, pictures. |
+| 2026-11-29 | `policy_docx_validation.py`: duplicate ZIP entry names refused for every DOCX (D6); `reject_external_parts` refuses external relationships other than hyperlinks for templates. |
+| 2026-11-29 | `policy_extract_protocol.py`: `style_profile` operation (DOCX only); a request without an operation is a parse, as before. A rejection reply carries a fixed code (`REJECTION_CODES`), never text. `check_result` shared by socket and local paths. `policy_extract_worker.py` takes the operation as an optional fourth argument; `policy_intake._extract_isolated` passes it through. |
+| 2026-11-29 | `database.py`: template columns `design_state`, `profile_json`, `profile_sha256`, `profile_issues_json`, `extractor_version`, `preview_path`, `preview_sha256`, `reviewed_by`, `reviewed_at`, `review_note` (SQLite and PostgreSQL migrations). Existing rows stay `design_state` NULL (D5). |
+| 2026-11-29 | `policy_design_renderer.py` (new): `render_policy` builds a fresh document from the draft body, a cover from governed details only (title, document ID, version, frameworks, type, organization, dates, status; missing title, ID or version blocks), applies the profile, header title and footer page number; `apply_profile`; `residue_issues` refuses any known framework name the draft did not choose outside its own body (D7). |
+| 2026-11-29 | `policy_workflow_service.build_draft`: needs an approved, revalidated, rehashed profile (`approved_profile`); renders with the new renderer; runs the residue gate; writes `template_profile.json` into the build and records `template_snapshot_path` on the draft and its version; fingerprint names the profile hash and renderer version. |
+| 2026-11-29 | `branding_engine.apply_template` and its helpers removed (the merger that kept sample text), with its four tests in `test_aria_policy_builder.py`. |
+| 2026-11-29 | `policy_template_service.py` (new) and routes: upload reads the design in the worker (25 MB limit, file removed on refusal); `GET design`, `POST extract` (legacy rows of one organization only), `POST preview` (sample PCI DSS content for another organization, PDF kept, earlier previews kept), `GET preview.pdf`, `POST review` (`aria.template.approve`, not the uploader, names the exact preview hash, reason needed to reject, conditional update). Legacy "apply template" restyles the document with the approved design (D8). |
+| 2026-11-29 | `core/rbac.py`: `aria.template.approve` (D4). Capability inventory regenerated (1,317 routes). |
+| 2026-11-29 | Templates page: design state badge, review panel (page, text styles with colour swatches, tables, what is not carried over, preview, approve or reject), honest copy. Pickers in `aria_policy_workflow.js` and `aria_documents.js` disable templates whose design is not approved; scripts versioned (`aria_templates.js?v=2`, `aria_policy_workflow.js?v=5`, `aria_documents.js?v=2`). |
+| 2026-11-29 | Tests: `tests/test_aria_template_design.py` (23), `tests/ui/test_aria_template_design_ui.py` (3); build fixtures approve their template's design through `tests/aria_template_helpers.py`; protocol test expects the fixed rejection code. |
+
+## Test results
+
+| When (CAT) | Run | Result |
+| --- | --- | --- |
+| 2026-11-29 | ARIA policy suites (build, approvals, legacy, publication, versions, workbench, workflow routes, intake, schema) | 158 passed |
+| 2026-11-29 | `test_aria_template_design.py` | 23 passed |
+| 2026-11-29 | `tests/ui/test_aria_template_design_ui.py` | 3 passed (review panel screenshot checked) |
+| 2026-11-29 | 29 extraction, intake, permission, registry and ARIA files | 3 failures (two upload tests sent fake bytes, one protocol test expected the old reply), fixed; rerun of those files passed |
+| 2026-11-29 | Capability inventory check | matches |
+| 2026-11-29 | `node --check` on the three changed scripts | pass |
+
+## Inventory (spec slice A step 1)
+
+- `branding_engine.apply_template`: opens the template, keeps its whole body (cover, tables, sample headings), edits a
+  title found by font size, a version line and a "Reference" table, then appends the source. Callers:
+  `policy_workflow_service.build_draft` (generated drafts) and `routes.apply_template_to_document` (legacy uploads).
+- `policy_workflow_service._load_scoped_template`: org and unit check, retired check; `build_draft` hashes the template
+  file into the fingerprint and writes `template_id`, `template_sha256` on the draft.
+- `routes`: templates page, list, upload, retire, download, apply. `static/js/aria_documents.js` and
+  `aria_policy_workflow.js` pick a template by id.
+- Isolated worker: `policy_extract_protocol` (socket, systemd unit with no network, 1 GB, 45 s), `policy_extract_worker`
+  (local subprocess fallback for development), `policy_intake._extract_isolated` (chooses between them).
+- Elsewhere: readiness rule counts active templates; super admin org purge and governance retention list the table.

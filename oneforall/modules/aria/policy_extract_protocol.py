@@ -3,6 +3,10 @@
 No source path, application credentials, or database connection crosses the
 socket. The worker receives the bytes of one document and returns one JSON
 result. The web process treats a missing or malformed worker as unavailable.
+
+Two operations share the socket: "parse" (policy import text spans, the
+original version 1 request, which carries no operation field) and
+"style_profile" (the look of an ARIA template, DOCX only).
 """
 from __future__ import annotations
 
@@ -16,6 +20,9 @@ SOCKET_PATH = "/run/themisiq-policy-extract.sock"
 MAX_SOURCE = 25 * 1024 * 1024
 MAX_HEADER = 4096
 MAX_RESULT = 1_500_000
+OPERATIONS = ("parse", "style_profile")
+REJECTION_CODES = ("INVALID_DOCX", "INVALID_TEMPLATE", "ARCHIVE_TOO_LARGE", "EXTERNAL_RELATIONSHIP",
+                   "PROFILE_INVALID")
 
 
 class ExtractionUnavailable(Exception):
@@ -23,7 +30,12 @@ class ExtractionUnavailable(Exception):
 
 
 class ExtractionRejected(Exception):
-    """The isolated parser rejected the uploaded source."""
+    """The isolated parser rejected the uploaded source. code is one of
+    REJECTION_CODES: a fixed word, never text taken from the document."""
+
+    def __init__(self, message: str, code: str = "INVALID_DOCX"):
+        super().__init__(message)
+        self.code = code if code in REJECTION_CODES else "INVALID_DOCX"
 
 
 def _read_exact(stream, size: int) -> bytes:
@@ -37,23 +49,27 @@ def _read_exact(stream, size: int) -> bytes:
     return b"".join(chunks)
 
 
-def _metadata(extension: str, filename: str, size: int) -> bytes:
+def _metadata(extension: str, filename: str, size: int, operation: str = "parse") -> bytes:
     if extension not in (".docx", ".pdf") or not isinstance(filename, str) or not 0 < len(filename) <= 255:
+        raise ExtractionUnavailable("Invalid extraction request.")
+    if operation not in OPERATIONS or (operation == "style_profile" and extension != ".docx"):
         raise ExtractionUnavailable("Invalid extraction request.")
     if not 0 < size <= MAX_SOURCE:
         raise ExtractionUnavailable("Document exceeds the extraction limit.")
-    header = json.dumps({"version": 1, "extension": extension, "filename": filename,
-                         "size": size}, ensure_ascii=True).encode("ascii")
+    fields = {"version": 1, "extension": extension, "filename": filename, "size": size}
+    if operation != "parse":  # a header without an operation is a parse request, as before
+        fields["operation"] = operation
+    header = json.dumps(fields, ensure_ascii=True).encode("ascii")
     if len(header) > MAX_HEADER:
         raise ExtractionUnavailable("Invalid extraction request.")
     return header
 
 
 def request(path: Path, extension: str, filename: str, *, socket_path: str = SOCKET_PATH,
-            timeout: float = 40) -> dict:
-    """Ask the isolated worker to parse one already-staged private file."""
+            timeout: float = 40, operation: str = "parse") -> dict:
+    """Ask the isolated worker to parse one already-staged private file, or to read a template's design."""
     size = path.stat().st_size
-    header = _metadata(extension, filename, size)
+    header = _metadata(extension, filename, size, operation)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(timeout)
@@ -70,11 +86,35 @@ def request(path: Path, extension: str, filename: str, *, socket_path: str = SOC
                 result = json.loads(_read_exact(response, result_size))
     except (OSError, ValueError, struct.error, json.JSONDecodeError) as exc:
         raise ExtractionUnavailable("The extraction service is unavailable.") from exc
+    return check_result(result, operation)
+
+
+def check_result(result, operation: str) -> dict:
+    """Shape check of a worker reply; the caller still validates a style profile in full."""
     if isinstance(result, dict) and result.get("error") == "invalid_document":
-        raise ExtractionRejected("The document failed validation.")
+        raise ExtractionRejected("The document failed validation.", str(result.get("code") or ""))
+    if operation == "style_profile":
+        if (not isinstance(result, dict) or not isinstance(result.get("profile"), dict)
+                or not isinstance(result.get("issues"), list)):
+            raise ExtractionUnavailable("Invalid extraction service response.")
+        return result
     if not isinstance(result, dict) or not isinstance(result.get("spans"), list):
         raise ExtractionUnavailable("Invalid extraction service response.")
     return result
+
+
+def run_operation(payload: bytes, extension: str, filename: str, operation: str) -> dict:
+    """Worker side: one operation on untrusted bytes. An error reply carries a fixed code only, never document
+    text, so a malformed source stays distinct from a missing worker without leaking content."""
+    try:
+        if operation == "style_profile":
+            from modules.aria.policy_template_profile import extract_profile
+            return extract_profile(payload)
+        from modules.aria.policy_parser import extract
+        return extract(payload, extension, filename)
+    except Exception as exc:
+        code = getattr(exc, "code", "")
+        return {"error": "invalid_document", "code": code if code in REJECTION_CODES else "INVALID_DOCX"}
 
 
 def serve_once(input_stream, output_stream) -> int:
@@ -87,17 +127,12 @@ def serve_once(input_stream, output_stream) -> int:
         if not isinstance(header, dict) or header.get("version") != 1:
             return 2
         extension, filename, size = (header.get("extension"), header.get("filename"), header.get("size"))
-        if isinstance(size, bool) or not isinstance(size, int):
+        operation = header.get("operation", "parse")
+        if isinstance(size, bool) or not isinstance(size, int) or not isinstance(operation, str):
             return 2
-        _metadata(extension, filename, size)
+        _metadata(extension, filename, size, operation)
         payload = _read_exact(input_stream, size)
-        from modules.aria.policy_parser import extract
-        try:
-            extracted = extract(payload, extension, filename)
-        except Exception:
-            # Validation and parser errors never include source text in the
-            # reply. A malformed source is distinct from a missing worker.
-            extracted = {"error": "invalid_document"}
+        extracted = run_operation(payload, extension, filename, operation)
         result = json.dumps(extracted, ensure_ascii=True).encode("ascii")
         if not 0 < len(result) <= MAX_RESULT:
             return 3
