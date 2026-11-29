@@ -322,6 +322,40 @@ def test_grid_first_signoff_backfill_runs_on_real_postgres(pg):
         db.close()
 
 
+def test_template_design_review_runs_on_real_postgres(pg):
+    """Design review columns exist after a fresh start, and the conditional approval and the approved-profile check
+    behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md)."""
+    from modules.aria import policy_template_service as tpl_svc
+    from modules.aria.policy_workflow_service import approved_profile
+    from tests.aria_template_helpers import DESIGN_PROFILE
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        uploader, reviewer = (db.execute(
+            "INSERT INTO users (username, email, full_name, password_hash) VALUES (%s,%s,%s,'x') RETURNING id",
+            (name, f"{name}@example.test", name)).fetchone()[0] for name in ("tpl-up", "tpl-rev"))
+        cols = tpl_svc.design_columns(DESIGN_PROFILE, [])
+        tid = db.execute(
+            "INSERT INTO aria_doc_templates (name, file_path, file_name, created_by, design_state, profile_json, "
+            "profile_sha256, profile_issues_json, extractor_version, preview_sha256) "
+            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,'pv') RETURNING id",
+            (uploader, cols["design_state"], cols["profile_json"], cols["profile_sha256"],
+             cols["profile_issues_json"], cols["extractor_version"]),
+        ).fetchone()[0]
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        tpl_svc.decide(db, row, {"id": reviewer}, "approve", "pv", "")
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        assert row["design_state"] == "approved" and row["reviewed_by"] == reviewer and row["reviewed_at"]
+        assert approved_profile(row) == DESIGN_PROFILE
+        with pytest.raises(tpl_svc.TemplateDesignError):  # the conditional update finds no waiting row
+            tpl_svc.decide(db, {**row, "design_state": "needs_review"}, {"id": reviewer}, "reject", "pv", "late")
+        db.rollback()
+    finally:
+        db.close()
+
+
 def test_policy_import_document_index_upgrades_in_public_and_tenant_on_real_postgres(pg):
     """Annual imports must not retain the old one-import-per-document index."""
     pg.init_db()
