@@ -66,6 +66,9 @@ by a clean renderer that never opens the uploaded file. This is the fix for the 
 | 2026-11-29 | After logos: ARIA, template, builder, protocol and readiness files (15 files) | 228 passed, 1 skipped (Unix socket, Windows) |
 | 2026-11-29 | After logos: `tests/ui/test_aria_template_design_ui.py` | 4 passed; logo section screenshot checked (checkbox layout fixed) |
 | 2026-11-29 | PDF look of a rendered document | Not checked on this laptop (no converter installed); the production preview service converts it |
+| 2026-11-29 21:38 | After logos: real-PostgreSQL lane (PG18, own container) | 103 passed |
+| 2026-11-29 22:47 | After logos: full backend suite | 3,636 passed, 104 skipped, exit 0 (68 min) |
+| 2026-11-29 23:30 | After logos: full browser suite (`tests/ui`) | 835 passed, 2 skipped, exit 0 (43 min) |
 
 PR 58 (base of this branch) merged 2026-11-29 19:42 CAT as f420fbab on the owner's go-ahead, after CI passed on 4badcd29.
 
