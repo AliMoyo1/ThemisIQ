@@ -4301,6 +4301,7 @@ CREATE TABLE IF NOT EXISTS grid_audits (
     criteria        TEXT DEFAULT '',
     methodology     TEXT DEFAULT '',
     conclusion      TEXT DEFAULT '',
+    first_signed_at TEXT,
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
@@ -7019,6 +7020,7 @@ _COLUMN_MIGRATIONS = [
         ("grid_audits", "is_locked", "INTEGER DEFAULT 0"),
         ("grid_audits", "locked_at", "TEXT"),
         ("grid_audits", "locked_by", "INTEGER REFERENCES users(id)"),
+        ("grid_audits", "first_signed_at", "TEXT"),
         # ARIA document lifecycle
         ("aria_documents", "ai_draft_body", "TEXT"),
         ("aria_documents", "file_path", "TEXT"),
@@ -7663,6 +7665,26 @@ def _ensure_grid_assignment_active_control(conn):
                  "ON grid_assignment_items(active_control_id)")
 
 
+def _backfill_grid_first_signed_at(conn):
+    """Keep existing audit attestations visible after later unlock or revocation."""
+    conn.execute(
+        "UPDATE grid_audits SET first_signed_at=COALESCE("
+        "(SELECT CAST(MIN(signed_at) AS TEXT) FROM grid_audit_signoffs WHERE audit_id=grid_audits.id), "
+        "locked_at, (SELECT CAST(MIN(created_at) AS TEXT) FROM audit_log "
+        "WHERE module='grid' AND entity_id=grid_audits.id AND "
+        "((entity_type='grid_audits' AND action='lock_audit') OR "
+        "(entity_type='grid_audit_signoffs' AND action IN "
+        "('revoke_signoff_lead','revoke_signoff_reviewer'))))) "
+        "WHERE first_signed_at IS NULL AND ("
+        "locked_at IS NOT NULL OR EXISTS (SELECT 1 FROM grid_audit_signoffs "
+        "WHERE audit_id=grid_audits.id) OR EXISTS (SELECT 1 FROM audit_log "
+        "WHERE module='grid' AND entity_id=grid_audits.id AND "
+        "((entity_type='grid_audits' AND action='lock_audit') OR "
+        "(entity_type='grid_audit_signoffs' AND action IN "
+        "('revoke_signoff_lead','revoke_signoff_reviewer')))))"
+    )
+
+
 def _run_sqlite_alters(conn):
     """SQLite-only: ALTER TABLE ADD COLUMN for schema evolution and UNIQUE index creation."""
     for table, column, definition in _COLUMN_MIGRATIONS:
@@ -7671,6 +7693,7 @@ def _run_sqlite_alters(conn):
         except OperationalError:
             # Column doesn't exist — add it
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    _backfill_grid_first_signed_at(conn)
     try:
         _ensure_grid_assignment_active_control(conn)
         from modules.governance.dpia_controls import quarantine_legacy_guesses
@@ -9171,6 +9194,7 @@ def _run_pg_alters(conn) -> None:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
         except Exception:
             pass
+    _backfill_grid_first_signed_at(conn)
     try:
         _ensure_grid_assignment_active_control(conn)
         from modules.governance.dpia_controls import quarantine_legacy_guesses

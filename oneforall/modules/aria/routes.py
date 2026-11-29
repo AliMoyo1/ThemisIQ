@@ -1080,7 +1080,9 @@ async def add_document(request: Request,
         if control_ref and control_ref.strip():
             try:
                 from oneforall.modules.grid import data_service as _grid_ds
-                _grid_ds.auto_attach_aria_policies_for_document(new_id, system_user_id=user["id"])
+                _grid_ds.auto_attach_aria_policies_for_document(
+                    new_id, system_user_id=user["id"], actor=user
+                )
             except Exception:
                 pass  # Never let GRID auto-attach break ARIA saves
 
@@ -1378,7 +1380,7 @@ async def update_document(request: Request, doc_id: str,
                 try:
                     from oneforall.modules.grid import data_service as _grid_ds
                     _grid_ds.auto_attach_aria_policies_for_document(
-                        doc["id"], system_user_id=user["id"]
+                        doc["id"], system_user_id=user["id"], actor=user
                     )
                 except Exception:
                     pass
@@ -1696,7 +1698,7 @@ async def upload_document_revision(request: Request, doc_id: str,
             try:
                 from oneforall.modules.grid import data_service as _grid_ds
                 _grid_ds.auto_attach_aria_policies_for_document(
-                    doc["id"], system_user_id=user["id"]
+                    doc["id"], system_user_id=user["id"], actor=user
                 )
             except Exception:
                 pass
@@ -1880,11 +1882,14 @@ async def api_templates_upload(request: Request,
 
     db = get_db()
     try:
-        # If setting as default, clear other defaults for this doc_type
+        # A new default replaces the default of the same document type in the uploader's own organization and
+        # unit only; another organization's (or unit's) default is not theirs to clear.
         if is_default == "1":
             db.execute(
-                "UPDATE aria_doc_templates SET is_default=0 WHERE doc_type=%s",
-                (doc_type,),
+                "UPDATE aria_doc_templates SET is_default=0 WHERE doc_type=%s "
+                "AND COALESCE(org_id, -1)=COALESCE(%s, -1) "
+                "AND COALESCE(business_unit_id, -1)=COALESCE(%s, -1)",
+                (doc_type, user.get("org_id"), user.get("business_unit_id")),
             )
         # PLAN-35 T08 (section 10.1, "Template ... Same organization/BU
         # authorization"): without an explicit org/BU, every new template

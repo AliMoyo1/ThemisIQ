@@ -284,6 +284,44 @@ def test_fresh_init_builds_the_workflow_schema_on_real_postgres(pg):
     _assert_required_policy_fks(pg)
 
 
+def test_grid_first_signoff_backfill_runs_on_real_postgres(pg):
+    """PostgreSQL stores signoff time as a timestamp while audit lock time is text."""
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        user_id = db.execute(
+            "INSERT INTO users (username, email, full_name, password_hash) "
+            "VALUES ('audit-lead', 'audit-lead@example.test', 'Lead', 'x') RETURNING id"
+        ).fetchone()[0]
+        audit_id = db.execute(
+            "INSERT INTO grid_audits (name) VALUES ('Historical signed audit') RETURNING id"
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO grid_audit_signoffs (audit_id, role, user_id) VALUES (%s, 'lead', %s)",
+            (audit_id, user_id),
+        )
+        pg._backfill_grid_first_signed_at(db)
+        db.commit()
+        assert db.execute(
+            "SELECT first_signed_at FROM grid_audits WHERE id=%s", (audit_id,)
+        ).fetchone()[0]
+        revoked_id = db.execute(
+            "INSERT INTO grid_audits (name) VALUES ('Previously revoked audit') RETURNING id"
+        ).fetchone()[0]
+        db.execute(
+            "INSERT INTO audit_log (module, action, entity_type, entity_id) "
+            "VALUES ('grid', 'revoke_signoff_lead', 'grid_audit_signoffs', %s)",
+            (revoked_id,),
+        )
+        pg._backfill_grid_first_signed_at(db)
+        db.commit()
+        assert db.execute(
+            "SELECT first_signed_at FROM grid_audits WHERE id=%s", (revoked_id,)
+        ).fetchone()[0]
+    finally:
+        db.close()
+
+
 def test_policy_import_document_index_upgrades_in_public_and_tenant_on_real_postgres(pg):
     """Annual imports must not retain the old one-import-per-document index."""
     pg.init_db()

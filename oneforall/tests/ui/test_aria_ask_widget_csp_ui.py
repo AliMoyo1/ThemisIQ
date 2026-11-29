@@ -112,7 +112,7 @@ def test_ask_aria_escapes_model_list_items_and_uses_static_feedback(login_as, li
 def test_aria_dashboard_charts_and_report_action_work_under_strict_csp(login_as, live_app):
     page = login_as("super_admin")
     page.route("**/api/reports/quick-run", lambda route: route.fulfill(
-        status=422, content_type="application/json", body='{"error":"Synthetic refusal"}'))
+        status=200, content_type="application/json", body='{"error":"Synthetic refusal"}'))
     response = page.goto(f"{live_app}/aria/")
     assert response.status == 200
     assert "script-src-attr 'none'" in response.headers["content-security-policy"]

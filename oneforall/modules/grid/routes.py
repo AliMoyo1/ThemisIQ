@@ -488,11 +488,11 @@ async def api_audits_delete(request: Request, aid: int):
     _audit_in_scope_or_404(request, aid)
     if ds.audit_is_signed_or_locked(aid):
         raise HTTPException(
-            409, "A signed or locked audit is a retained record. Revoke its sign-offs first if it must be removed.")
-    nc_ids = ds.nc_ids_for_audit(aid)
-    ds.delete_audit(aid)
-    from core.auto_children import retire_after_delete
-    retire_after_delete("grid", "non_conformance", nc_ids)
+            409, "A signed or completed audit is a retained record. Archive it instead of deleting it.")
+    try:
+        ds.delete_audit(aid)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     ds.log_activity(_uid(request), "delete_audit", "grid_audits", aid)
     return JSONResponse({"ok": True})
 
@@ -1376,10 +1376,12 @@ async def api_ncs_update(request: Request, ncid: int):
 @router.delete("/api/ncs/{ncid}")
 @require_capability("grid.nc.manage")
 async def api_ncs_delete(request: Request, ncid: int):
-    if not ds.delete_nc(ncid, bu_scope=bu_scope_ids(request.state.user)):
+    try:
+        deleted = ds.delete_nc(ncid, bu_scope=bu_scope_ids(request.state.user))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if not deleted:
         raise HTTPException(404, "Non-conformance not found")
-    from core.auto_children import retire_after_delete
-    retire_after_delete("grid", "non_conformance", [ncid])  # its escalation and ERM risks
     ds.log_activity(_uid(request), "delete_nc", "grid_non_conformances", ncid)
     return JSONResponse({"ok": True})
 
@@ -2762,7 +2764,9 @@ async def api_attach_aria_policy(request: Request, cid: int):
 async def api_auto_attach_policies(request: Request, aid: int):
     """Scan every control in an audit and auto-attach matching ARIA policies."""
     _audit_in_scope_or_404(request, aid)
-    result = ds.auto_attach_aria_policies_to_audit(aid, system_user_id=_uid(request))
+    result = ds.auto_attach_aria_policies_to_audit(
+        aid, system_user_id=_uid(request), actor=request.state.user
+    )
     if result.get("attached", 0) > 0:
         ds.log_activity(_uid(request), "auto_attach_policies", "grid_audits", aid,
                         f"{result['attached']} policies attached")
@@ -2774,7 +2778,7 @@ async def api_auto_attach_policies(request: Request, aid: int):
 async def api_suggested_policies(request: Request, cid: int):
     """Return ARIA policies matching this control that are not yet attached."""
     _control_in_scope_or_404(request, cid)
-    return JSONResponse(ds.get_suggested_aria_policies(cid))
+    return JSONResponse(ds.get_suggested_aria_policies(cid, actor=request.state.user))
 
 
 @router.get("/api/policy-requests")

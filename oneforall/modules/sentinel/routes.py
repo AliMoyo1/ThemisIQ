@@ -662,9 +662,10 @@ async def api_breach_update(request: Request, breach_id: int):
 @require_capability("sentinel.breach.manage")
 async def api_breach_delete(request: Request, breach_id: int):
     _scoped_or_404(request, "breach", breach_id)
-    ds.delete_breach(breach_id)
-    from core.auto_children import retire_after_delete
-    retire_after_delete("sentinel", "breach", [breach_id])  # its risks, BCM incident and pending deadlines
+    try:
+        ds.delete_breach(breach_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return JSONResponse({"ok": True})
 
 

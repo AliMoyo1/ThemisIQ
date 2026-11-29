@@ -156,8 +156,13 @@
   function entityLink(module, entityType, entityId){
     if(!module && !entityType) return '';
     var label=(module||'')+(entityType?' / '+entityType.replace(/_/g,' '):'')+(entityId?' #'+entityId:'');
-    if(!module) return '<span data-s="s1fd8c81">'+esc(label)+'</span>';
-    var href=(Object.prototype.hasOwnProperty.call(MODULE_HREF,module)?MODULE_HREF[module]:'/') + '?open=' + entityType + ':' + entityId;
+    var id=Number(entityId);
+    if(!module || !entityType || !Number.isSafeInteger(id) || id<1 ||
+       !Object.prototype.hasOwnProperty.call(MODULE_HREF,module)){
+      return '<span data-s="s1fd8c81" title="No navigable source record is linked">'+
+        esc(label||'Source record unavailable')+'</span>';
+    }
+    var href=MODULE_HREF[module] + '?open=' + encodeURIComponent(entityType + ':' + id);
     return '<a class="pending-entity-link" href="'+esc(href)+'" title="Open in '+esc(module)+'" target="_blank" rel="noopener noreferrer">'+
       '↗ '+esc(label)+'</a>';
   }
