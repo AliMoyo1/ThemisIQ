@@ -1882,11 +1882,14 @@ async def api_templates_upload(request: Request,
 
     db = get_db()
     try:
-        # If setting as default, clear other defaults for this doc_type
+        # A new default replaces the default of the same document type in the uploader's own organization and
+        # unit only; another organization's (or unit's) default is not theirs to clear.
         if is_default == "1":
             db.execute(
-                "UPDATE aria_doc_templates SET is_default=0 WHERE doc_type=%s",
-                (doc_type,),
+                "UPDATE aria_doc_templates SET is_default=0 WHERE doc_type=%s "
+                "AND COALESCE(org_id, -1)=COALESCE(%s, -1) "
+                "AND COALESCE(business_unit_id, -1)=COALESCE(%s, -1)",
+                (doc_type, user.get("org_id"), user.get("business_unit_id")),
             )
         # PLAN-35 T08 (section 10.1, "Template ... Same organization/BU
         # authorization"): without an explicit org/BU, every new template

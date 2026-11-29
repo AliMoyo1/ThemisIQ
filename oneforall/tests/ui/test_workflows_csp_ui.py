@@ -20,7 +20,7 @@ def test_workflow_tabs_and_authoring_modal_under_strict_csp(login_as, live_app):
     script_policy = response.headers["content-security-policy"].split("script-src ", 1)[1].split(";", 1)[0]
     assert "'unsafe-inline'" not in script_policy
     assert "script-src-attr 'none'" in response.headers["content-security-policy"]
-    assert page.locator('script[src="/static/js/workflows.js"]').count() == 1
+    assert page.locator('script[src^="/static/js/workflows.js"]').count() == 1
     assert page.locator("script:not([src]), [onclick], [onchange], [oninput], [onsubmit]").count() == 0
 
     page.locator('[data-wf-action="new-def"]').click()
