@@ -337,8 +337,8 @@ def test_template_design_review_runs_on_real_postgres(pg):
         cols = tpl_svc.design_columns(DESIGN_PROFILE, [])
         tid = db.execute(
             "INSERT INTO aria_doc_templates (name, file_path, file_name, created_by, design_state, profile_json, "
-            "profile_sha256, profile_issues_json, extractor_version, preview_sha256) "
-            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,'pv') RETURNING id",
+            "profile_sha256, profile_issues_json, extractor_version, preview_sha256, logo_confirmed_at) "
+            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,'pv','2026-11-29') RETURNING id",
             (uploader, cols["design_state"], cols["profile_json"], cols["profile_sha256"],
              cols["profile_issues_json"], cols["extractor_version"]),
         ).fetchone()[0]

@@ -14,10 +14,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import posixpath
 import re
 import zipfile
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2  # 2: logo candidates
 SCHEMA_VERSION = 1
 MAX_PROFILE_BYTES = 16 * 1024
 
@@ -37,13 +38,22 @@ _ISSUE_CODES = {
     "TRACKED_CHANGES": "Tracked changes in the sample are ignored.",
     "CONTENT_CONTROLS": "Content controls are ignored; only the look is reused.",
     "MULTIPLE_SECTIONS": "Only the first page layout is reused.",
-    "IMAGES": "Pictures in the sample, the logo included, are not carried over.",
+    "IMAGES": "Pictures other than the chosen logo are not carried over.",
+    "LOGO_UNSUPPORTED": "A picture in the header or on the cover is in a format that cannot be reused (for example "
+                        "a vector drawing). Upload the logo as a PNG or JPEG instead.",
     "NO_STYLES": "The sample defines no styles; platform defaults are used.",
 }
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_A_BLIP = f"{{{_A}}}blip"
+_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_R_OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _R_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+MAX_LOGOS = 3
+MAX_LOGO_SOURCE = 2 * 1024 * 1024
+MAX_LOGO_PNG = 300 * 1024  # three of these, base64, fit inside the worker's 1.5 MB reply
+_SHA = re.compile(r"^[0-9a-f]{64}$")
 _PART_LIMITS = {"word/document.xml": 40 * 1024 * 1024, "word/styles.xml": 8 * 1024 * 1024,
                 "word/theme/theme1.xml": 4 * 1024 * 1024}
 _HEADER_FOOTER_LIMIT = 4 * 1024 * 1024
@@ -104,7 +114,7 @@ def _role(spec, where):
 def validate_profile(profile) -> dict:
     """Raise ProfileError unless profile is exactly the schema; return it unchanged."""
     _keys(profile, ("schema_version", "mode", "extractor_version", "page", "theme", "roles", "table", "header",
-                    "footer", "provenance"), "Profile",
+                    "footer", "provenance", "logo"), "Profile",
           required=("schema_version", "mode", "extractor_version", "page", "roles"))
     if profile["schema_version"] != SCHEMA_VERSION or profile["mode"] != "design_profile":
         raise ProfileError("PROFILE_INVALID", "Unsupported profile version.")
@@ -142,6 +152,15 @@ def validate_profile(profile) -> dict:
         _keys(profile["footer"], ("page_numbers",), "Footer")
         if not isinstance(profile["footer"].get("page_numbers", False), bool):
             raise ProfileError("PROFILE_INVALID", "Footer setting must be true or false.")
+    if "logo" in profile:
+        logo = profile["logo"]
+        _keys(logo, ("sha256", "width_mm", "header", "cover"), "Logo", required=("sha256", "width_mm", "header", "cover"))
+        if not isinstance(logo["sha256"], str) or not _SHA.match(logo["sha256"]):
+            raise ProfileError("PROFILE_INVALID", "Logo fingerprint is invalid.")
+        _int(logo["width_mm"], 10, 120, "Logo width")
+        if not isinstance(logo["header"], bool) or not isinstance(logo["cover"], bool) \
+                or not (logo["header"] or logo["cover"]):
+            raise ProfileError("PROFILE_INVALID", "Logo must appear in the header, on the cover, or both.")
     if "provenance" in profile:
         _keys(profile["provenance"], ROLES, "Provenance")
         for value in profile["provenance"].values():
@@ -378,20 +397,24 @@ def _table(document, styles_root) -> dict:
     return out
 
 
-def _header_footer(archive, document) -> tuple[dict, dict, list]:
-    header, footer, roots = {"show_title": False}, {"page_numbers": False}, []
+def _header_footer(archive, document) -> tuple[dict, dict, list, list]:
+    """Header and footer flags, their parsed roots, and (part name, root) for each header."""
+    header, footer, roots, headers = {"show_title": False}, {"page_numbers": False}, [], []
     rels = _parse(archive, "word/_rels/document.xml.rels", _HEADER_FOOTER_LIMIT)
     if rels is None:
-        return header, footer, roots
+        return header, footer, roots, headers
     for rel in rels.findall(f"{{{_R_NS}}}Relationship"):
         kind = (rel.get("Type") or "").rsplit("/", 1)[-1]
         target = rel.get("Target") or ""
         if kind not in ("header", "footer") or rel.get("TargetMode") == "External" or "/" in target.strip("/"):
             continue
-        root = _parse(archive, f"word/{target.strip('/')}", _HEADER_FOOTER_LIMIT)
+        part = f"word/{target.strip('/')}"
+        root = _parse(archive, part, _HEADER_FOOTER_LIMIT)
         if root is None:
             continue
         roots.append(root)
+        if kind == "header":
+            headers.append((part, root))
         has_text = any((t.text or "").strip() for t in root.iter(_w("t")))
         fields = [el.get(_w("instr")) or "" for el in root.iter(_w("fldSimple"))]
         fields += [el.text or "" for el in root.iter(_w("instrText"))]
@@ -399,7 +422,122 @@ def _header_footer(archive, document) -> tuple[dict, dict, list]:
             header["show_title"] = True
         if kind == "footer" and any(re.search(r"\bPAGE\b", f) for f in fields):
             footer["page_numbers"] = True
-    return header, footer, roots
+    return header, footer, roots, headers
+
+
+# ── Logo candidates (worker only: pictures are decoded here, never in the web process) ──────────────────────────
+
+def _media_rels(archive, part: str) -> dict:
+    """Relationship id -> picture inside word/media for one part. External or escaping targets are ignored."""
+    folder, name = part.rsplit("/", 1)
+    root = _parse(archive, f"{folder}/_rels/{name}.rels", _HEADER_FOOTER_LIMIT)
+    out = {}
+    if root is None:
+        return out
+    for rel in root.findall(f"{{{_R_NS}}}Relationship"):
+        if (rel.get("TargetMode") or "").lower() == "external":
+            continue
+        target = (rel.get("Target") or "").replace("\\", "/")
+        path = target.lstrip("/") if target.startswith("/") else posixpath.normpath(f"{folder}/{target}")
+        if path.startswith("word/media/") and ".." not in path.split("/"):
+            out[rel.get("Id")] = path
+    return out
+
+
+def normalize_logo(raw: bytes) -> bytes | None:
+    """A PNG, JPEG or GIF of at most 2 megapixels, re-encoded as a PNG (transparency kept) of at most 300 KB;
+    None for anything else. Re-encoding drops whatever the original file carried besides its pixels."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    if len(raw) > MAX_LOGO_SOURCE:
+        return None
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            if image.format not in ("PNG", "JPEG", "GIF") or image.width * image.height > 2_000_000:
+                return None
+            clean = ImageOps.exif_transpose(image).convert("RGBA")
+            clean.thumbnail((1000, 1000))
+            out = io.BytesIO()
+            clean.save(out, format="PNG", optimize=True)
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+        return None
+    data = out.getvalue()
+    return data if len(data) <= MAX_LOGO_PNG else None
+
+
+def _drawings_on_first_page(document) -> list:
+    """Drawings in the body before the first page break or section end (the cover), at most 80 blocks in."""
+    body = None if document is None else document.find(_w("body"))
+    found = []
+    if body is None:
+        return found
+    for count, block in enumerate(body):
+        if count >= 80:
+            break
+        found.extend(block.iter(_w("drawing")))
+        if any(br.get(_w("type")) == "page" for br in block.iter(_w("br"))) or block.find(f".//{_w('sectPr')}") is not None:
+            break
+    return found
+
+
+def _logo_candidates(archive, document, headers) -> tuple[list, int]:
+    """Up to MAX_LOGOS distinct pictures from the headers, then from the cover, as clean PNGs; and how many
+    pictures there were in a format that cannot be reused."""
+    import base64
+    sources = [(part, root.iter(_w("drawing")), "header") for part, root in headers]
+    sources.append(("word/document.xml", iter(_drawings_on_first_page(document)), "cover"))
+    logos, seen, unsupported = [], set(), 0
+    for part, drawings, placement in sources:
+        media = _media_rels(archive, part)
+        for drawing in drawings:
+            if len(logos) >= MAX_LOGOS:
+                return logos, unsupported
+            blip = drawing.find(f".//{_A_BLIP}")
+            path = media.get(blip.get(f"{{{_R_OFFICE}}}embed")) if blip is not None else None
+            if not path:
+                continue
+            try:
+                info = archive.getinfo(path)
+            except KeyError:
+                continue
+            png = normalize_logo(archive.read(info)) if info.file_size <= MAX_LOGO_SOURCE else None
+            if png is None:
+                unsupported += 1
+                continue
+            digest = hashlib.sha256(png).hexdigest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            extent = drawing.find(f".//{{{_WP}}}extent")
+            cx = (extent.get("cx") or "") if extent is not None else ""
+            width_mm = max(10, min(120, round(int(cx) / 36000))) if cx.isdigit() else 35
+            logos.append({"png_base64": base64.b64encode(png).decode("ascii"), "sha256": digest,
+                          "width_mm": width_mm, "placement": placement})
+    return logos, unsupported
+
+
+def validate_logos(logos) -> list:
+    """Strict check of the worker's logo candidates (web process): returns [(meta, png bytes)]."""
+    import base64
+    import binascii
+    if not isinstance(logos, list) or len(logos) > MAX_LOGOS:
+        raise ProfileError("PROFILE_INVALID", "Logo list is invalid.")
+    out = []
+    for logo in logos:
+        _keys(logo, ("png_base64", "sha256", "width_mm", "placement"), "Logo",
+              required=("png_base64", "sha256", "width_mm", "placement"))
+        if not isinstance(logo["png_base64"], str) or len(logo["png_base64"]) > MAX_LOGO_PNG * 4 // 3 + 8:
+            raise ProfileError("PROFILE_INVALID", "Logo is too large.")
+        try:
+            png = base64.b64decode(logo["png_base64"], validate=True)
+        except (binascii.Error, ValueError):
+            raise ProfileError("PROFILE_INVALID", "Logo is not readable.") from None
+        if not png.startswith(b"\x89PNG\r\n\x1a\n") or hashlib.sha256(png).hexdigest() != logo["sha256"]:
+            raise ProfileError("PROFILE_INVALID", "Logo does not match its fingerprint.")
+        _int(logo["width_mm"], 10, 120, "Logo width")
+        if logo["placement"] not in ("header", "cover"):
+            raise ProfileError("PROFILE_INVALID", "Logo placement is not allowed.")
+        out.append(({"sha256": logo["sha256"], "width_mm": logo["width_mm"], "placement": logo["placement"]}, png))
+    return out
 
 
 def _issues(document, extra_roots) -> list:
@@ -431,7 +569,8 @@ def _issues(document, extra_roots) -> list:
 
 
 def extract_profile(payload: bytes) -> dict:
-    """Return {"profile": ..., "issues": [...]} for one DOCX. Worker only: the bytes are untrusted."""
+    """Return {"profile": ..., "issues": [...], "logos": [...]} for one DOCX. Worker only: the bytes are untrusted.
+    The profile never names a logo: choosing one, and confirming the organization may use it, is a person's step."""
     from modules.aria.policy_docx_validation import reject_external_parts, validate_docx_stream
     stream = io.BytesIO(payload)
     validate_docx_stream(stream, "template.docx")
@@ -444,10 +583,13 @@ def extract_profile(payload: bytes) -> dict:
         theme_root = _parse(archive, "word/theme/theme1.xml", _PART_LIMITS["word/theme/theme1.xml"])
         colours, fonts = _theme(theme_root)
         roles, provenance = _styles(styles_root, colours, fonts)
-        header, footer, extra_roots = _header_footer(archive, document)
+        header, footer, extra_roots, headers = _header_footer(archive, document)
         issues = _issues(document, extra_roots)
         if styles_root is None:
             issues.append({"code": "NO_STYLES", "count": 1})
+        logos, unsupported = _logo_candidates(archive, document, headers)
+        if unsupported:
+            issues.append({"code": "LOGO_UNSUPPORTED", "count": unsupported})
         profile = {
             "schema_version": SCHEMA_VERSION, "mode": "design_profile", "extractor_version": EXTRACTOR_VERSION,
             "page": _page(document), "roles": roles, "provenance": provenance,
@@ -460,4 +602,5 @@ def extract_profile(payload: bytes) -> dict:
             theme["accent"] = colours["accent1"]
         if theme:
             profile["theme"] = theme
-    return {"profile": validate_profile(profile), "issues": validate_issues(issues)}
+    validate_logos(logos)
+    return {"profile": validate_profile(profile), "issues": validate_issues(issues), "logos": logos}

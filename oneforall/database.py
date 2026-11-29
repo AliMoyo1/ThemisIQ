@@ -7057,6 +7057,9 @@ _COLUMN_MIGRATIONS = [
         ("aria_doc_templates", "reviewed_by", "INTEGER REFERENCES users(id)"),
         ("aria_doc_templates", "reviewed_at", "TEXT"),
         ("aria_doc_templates", "review_note", "TEXT"),
+        ("aria_doc_templates", "logo_candidates_json", "TEXT"),
+        ("aria_doc_templates", "logo_confirmed_by", "INTEGER REFERENCES users(id)"),
+        ("aria_doc_templates", "logo_confirmed_at", "TEXT"),
         # PLAN-35: version-keyed evidence references (nullable; legacy evidence
         # keeps its existing path, a typed reference takes precedence when present)
         ("evidence_items", "aria_policy_version_id", "INTEGER REFERENCES aria_policy_versions(id)"),

@@ -420,7 +420,7 @@ def test_templates_upload_scopes_to_creator(
     from tests.aria_template_helpers import DESIGN_PROFILE
     monkeypatch.setattr(routes, "ARIA_TEMPLATE_DIR", tmp_path / "aria_templates")
     # Scope is under test here; design extraction is covered in test_aria_template_design.py.
-    monkeypatch.setattr(policy_template_service, "extract_design", lambda *a: (DESIGN_PROFILE, []))
+    monkeypatch.setattr(policy_template_service, "extract_design", lambda *a: (DESIGN_PROFILE, [], []))
     request = _request_as(_mock_auth, two_orgs["author"])
     upload = _fake_upload("brand.docx", b"fake docx bytes")
     result = _run(routes.api_templates_upload(

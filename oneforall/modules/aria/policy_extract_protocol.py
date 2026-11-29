@@ -95,7 +95,7 @@ def check_result(result, operation: str) -> dict:
         raise ExtractionRejected("The document failed validation.", str(result.get("code") or ""))
     if operation == "style_profile":
         if (not isinstance(result, dict) or not isinstance(result.get("profile"), dict)
-                or not isinstance(result.get("issues"), list)):
+                or not isinstance(result.get("issues"), list) or not isinstance(result.get("logos", []), list)):
             raise ExtractionUnavailable("Invalid extraction service response.")
         return result
     if not isinstance(result, dict) or not isinstance(result.get("spans"), list):

@@ -241,7 +241,8 @@ def _waiting(test_db, created_by=1):
     cols = tpl_svc.design_columns(profile, [])
     test_db.execute(
         "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, profile_json, "
-        "profile_sha256, profile_issues_json, preview_sha256) VALUES ('W','w.docx','w.docx',1,%s,%s,%s,%s,%s,'abc')",
+        "profile_sha256, profile_issues_json, preview_sha256, logo_confirmed_at) "
+        "VALUES ('W','w.docx','w.docx',1,%s,%s,%s,%s,%s,'abc','2026-11-29')",
         (created_by, cols["design_state"], cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"]),
     )
     test_db.commit()
@@ -327,3 +328,154 @@ def test_template_approval_is_its_own_capability():
     from core import rbac
     assert "aria.template.approve" in rbac.CAPABILITIES
     assert rbac.POLICY_AUTHOR not in rbac.CAPABILITIES["aria.template.approve"]
+
+
+# ── Logos ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+def _png(colour=(138, 108, 49, 255), size=(400, 120)) -> bytes:
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGBA", size, colour).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _sample_with_logo() -> bytes:
+    from docx.shared import Mm
+    doc = DocxDocument()
+    doc.sections[0].header.paragraphs[0].add_run().add_picture(io.BytesIO(_png()), width=Mm(40))
+    doc.add_paragraph().add_run().add_picture(io.BytesIO(_png((20, 40, 60, 255))), width=Mm(60))
+    doc.add_heading("ISO 42001 POLICY", 0)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def test_logos_in_the_header_and_on_the_cover_come_back_as_clean_pngs_and_the_profile_names_none():
+    result = tp.extract_profile(_sample_with_logo())
+    assert [(l["placement"], l["width_mm"]) for l in result["logos"]] == [("header", 40), ("cover", 60)]
+    checked = tp.validate_logos(result["logos"])
+    assert all(png.startswith(b"\x89PNG") for _, png in checked)
+    assert "logo" not in result["profile"]
+    assert "42001" not in json.dumps(result)
+
+
+def test_a_logo_whose_bytes_do_not_match_its_fingerprint_is_refused():
+    logos = tp.extract_profile(_sample_with_logo())["logos"]
+    logos[0] = {**logos[0], "sha256": "0" * 64}
+    with pytest.raises(tp.ProfileError):
+        tp.validate_logos(logos)
+
+
+def test_a_vector_logo_is_reported_so_a_person_can_upload_one():
+    payload = _sample_with_logo()
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        media = [n for n in archive.namelist() if n.startswith("word/media/")]
+    tampered = _rewrite(payload, {name: b"\x01\x00\x00\x00 not a raster" for name in media})
+    result = tp.extract_profile(tampered)
+    assert result["logos"] == []
+    assert {"code": "LOGO_UNSUPPORTED", "count": 2} in result["issues"]
+
+
+def _waiting_with_logo(test_db, actor, tmp_path):
+    sample = tp.extract_profile(_sample_with_logo())
+    candidates = tpl_svc.store_logos(tmp_path, tp.validate_logos(sample["logos"]))
+    cols = tpl_svc.design_columns(sample["profile"], [], candidates)
+    test_db.execute(
+        "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, profile_json, "
+        "profile_sha256, profile_issues_json, logo_candidates_json, preview_sha256) "
+        "VALUES ('L','l.docx','l.docx',1,%s,%s,%s,%s,%s,%s,'old-preview')",
+        (actor["id"], cols["design_state"], cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"],
+         cols["logo_candidates_json"]),
+    )
+    test_db.commit()
+    return dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE name='L'").fetchone()), candidates
+
+
+def test_choosing_a_logo_needs_confirmation_puts_it_in_the_design_and_clears_the_preview(test_db, actor, tmp_path):
+    row, candidates = _waiting_with_logo(test_db, actor, tmp_path)
+    header_logo = candidates[0]["sha256"]
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
+        tpl_svc.choose_logo(test_db, row, actor, header_logo, True, True, confirmed=False)
+    assert exc.value.status == 400
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
+        tpl_svc.choose_logo(test_db, row, actor, "f" * 64, True, True, confirmed=True)
+    assert exc.value.status == 404
+    profile = tpl_svc.choose_logo(test_db, row, actor, header_logo, True, False, confirmed=True)
+    test_db.commit()
+    stored = dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (row["id"],)).fetchone())
+    assert profile["logo"] == {"sha256": header_logo, "width_mm": 40, "header": True, "cover": False}
+    assert stored["profile_sha256"] == tp.profile_sha256(profile) != row["profile_sha256"]
+    assert stored["preview_sha256"] is None and stored["logo_confirmed_by"] == actor["id"]
+
+
+def test_approval_waits_for_a_logo_decision(test_db, actor, tmp_path):
+    row, _ = _waiting_with_logo(test_db, actor, tmp_path)
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
+        tpl_svc.decide(test_db, row, {**actor, "id": 99}, "approve", "old-preview", "")
+    assert exc.value.status == 409 and "logo" in exc.value.message
+
+
+def test_rendered_document_carries_the_approved_logo_in_header_and_cover_and_refuses_another_picture():
+    import hashlib
+    logo = _png()
+    profile = {**tp.extract_profile(_iso_sample())["profile"],
+               "logo": {"sha256": hashlib.sha256(logo).hexdigest(), "width_mm": 40, "header": True, "cover": True}}
+    meta = {"title": "T", "doc_id": "D", "version": "1.0"}
+    document, _ = render_policy("Body", profile, meta, logo_png=logo)
+    assert len(document.inline_shapes) == 1  # the cover picture in the body
+    header = document.sections[0].header
+    assert header._element.xpath(".//pic:pic") and "T" in header.paragraphs[0].text
+    with pytest.raises(ValueError):
+        render_policy("Body", profile, meta, logo_png=_png((1, 2, 3, 255)))
+    with pytest.raises(ValueError):
+        render_policy("Body", profile, meta)
+
+
+def _with_logo(test_db, template, digest, cover=True):
+    row = test_db.execute("SELECT profile_json FROM aria_doc_templates WHERE id=%s", (template,)).fetchone()
+    profile = {**json.loads(row["profile_json"]),
+               "logo": {"sha256": digest, "width_mm": 40, "header": True, "cover": cover}}
+    test_db.execute("UPDATE aria_doc_templates SET profile_json=%s, profile_sha256=%s WHERE id=%s",
+                    (tp.canonical(profile), tp.profile_sha256(profile), template))
+    test_db.commit()
+
+
+def test_build_places_the_logo_and_keeps_it_with_the_build(test_db, actor, draft, template, mock_conversion):
+    import modules.aria.routes as aria_routes
+    logo = _png()
+    _with_logo(test_db, template, tpl_svc.store_logo(aria_routes.ARIA_TEMPLATE_DIR, logo))
+    result = svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
+    branded = DocxDocument(str(storage.resolve_stored_path(result["branded_path"])))
+    assert len(branded.inline_shapes) == 1 and branded.sections[0].header._element.xpath(".//pic:pic")
+    snapshot_dir = storage.resolve_stored_path(result["template_snapshot_path"]).parent
+    assert (snapshot_dir / "template_logo.png").read_bytes() == logo
+
+
+def test_build_refuses_when_the_logo_file_was_altered(test_db, actor, draft, template, mock_conversion):
+    import modules.aria.routes as aria_routes
+    digest = tpl_svc.store_logo(aria_routes.ARIA_TEMPLATE_DIR, _png())
+    (aria_routes.ARIA_TEMPLATE_DIR / "logos" / f"{digest}.png").write_bytes(_png((0, 0, 0, 255)))
+    _with_logo(test_db, template, digest, cover=False)
+    with pytest.raises(svc.InvalidTemplateError) as exc:
+        svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
+    assert "logo" in exc.value.message
+    assert mock_conversion["calls"] == 0
+
+
+def test_an_uploaded_logo_is_re_encoded_and_anything_else_refused(tmp_path):
+    from PIL import Image
+    jpeg = io.BytesIO()
+    Image.new("RGB", (300, 100), (10, 20, 30)).save(jpeg, format="JPEG")
+    template = {"design_state": "needs_review", "logo_candidates_json": "[]"}
+    candidates, meta = tpl_svc.add_uploaded_logo(tmp_path, template, jpeg.getvalue())
+    assert meta["placement"] == "uploaded" and candidates == [meta]
+    assert tpl_svc.load_logo(tmp_path, meta["sha256"]).startswith(b"\x89PNG")
+    for bad in (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"MZ\x90\x00", b""):
+        with pytest.raises(tpl_svc.TemplateDesignError):
+            tpl_svc.add_uploaded_logo(tmp_path, template, bad)
+
+
+def test_logo_files_are_reached_only_by_a_well_formed_fingerprint(tmp_path):
+    for bad in ("../../secret", "A" * 64, "0" * 63):
+        with pytest.raises(tpl_svc.TemplateDesignError):
+            tpl_svc.load_logo(tmp_path, bad)

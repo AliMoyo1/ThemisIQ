@@ -1,5 +1,5 @@
 {
-  "route_count": 1317,
+  "route_count": 1320,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -4891,6 +4891,94 @@
       "notes": ""
     },
     {
+      "path": "/aria/api/templates/{tid}/logo",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "aria.policy.create",
+        "aria.template.approve"
+      ],
+      "roles_by_capability": {
+        "aria.policy.create": [
+          "compliance_manager",
+          "policy_author",
+          "super_admin"
+        ],
+        "aria.template.approve": [
+          "compliance_manager",
+          "policy_approver",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_template_choose_logo",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/aria/api/templates/{tid}/logo-upload",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "aria.policy.create",
+        "aria.template.approve"
+      ],
+      "roles_by_capability": {
+        "aria.policy.create": [
+          "compliance_manager",
+          "policy_author",
+          "super_admin"
+        ],
+        "aria.template.approve": [
+          "compliance_manager",
+          "policy_approver",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_template_upload_logo",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/aria/api/templates/{tid}/logos/{sha256}.png",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "module.aria.access"
+      ],
+      "roles_by_capability": {
+        "module.aria.access": [
+          "audit_lead",
+          "compliance_manager",
+          "control_owner",
+          "dpo",
+          "employee",
+          "external_auditor",
+          "grc_officer",
+          "policy_approver",
+          "policy_author",
+          "risk_owner",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [
+        "aria"
+      ],
+      "name": "api_template_logo",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/aria/api/templates/{tid}/preview",
       "methods": [
         "POST"
@@ -4898,12 +4986,18 @@
       "module": "modules.aria.routes",
       "gate": "capability",
       "capabilities": [
-        "aria.policy.create"
+        "aria.policy.create",
+        "aria.template.approve"
       ],
       "roles_by_capability": {
         "aria.policy.create": [
           "compliance_manager",
           "policy_author",
+          "super_admin"
+        ],
+        "aria.template.approve": [
+          "compliance_manager",
+          "policy_approver",
           "super_admin"
         ]
       },

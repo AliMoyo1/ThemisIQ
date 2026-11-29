@@ -11,8 +11,8 @@ def _template(synthetic_tenant, name, uploader, state="needs_review"):
     try:
         db.execute(
             "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, "
-            "profile_json, profile_sha256, profile_issues_json, preview_sha256, preview_path) "
-            "VALUES (%s,'ui.docx','ui.docx',%s,%s,%s,%s,%s,%s,'ui-preview-hash','previews/none.pdf')",
+            "profile_json, profile_sha256, profile_issues_json, preview_sha256, preview_path, logo_confirmed_at) "
+            "VALUES (%s,'ui.docx','ui.docx',%s,%s,%s,%s,%s,%s,'ui-preview-hash','previews/none.pdf','2026-11-29')",
             (name, synthetic_tenant["org_id"], synthetic_tenant["users"][uploader]["user_id"], state,
              cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"]),
         )
@@ -38,7 +38,7 @@ def test_a_reviewer_sees_the_design_and_approves_it_against_the_preview(login_as
     body = page.locator("#tplReviewBody")
     body.get_by_text("Text styles").wait_for()
     assert "Calibri" in body.inner_text()
-    assert "Pictures in the sample" in body.inner_text()
+    assert "Pictures other than the chosen logo" in body.inner_text()
     swatch = body.locator(".tpl-swatch").first
     assert swatch.evaluate("node => getComputedStyle(node).backgroundColor") != "rgba(0, 0, 0, 0)"
     assert body.get_by_role("link", name="Download preview (PDF)").get_attribute("href") == \
@@ -67,6 +67,52 @@ def test_the_uploader_is_told_someone_else_must_approve(login_as, live_app, synt
     body = page.locator("#tplReviewBody")
     body.get_by_text("someone else must approve").wait_for()
     assert body.get_by_role("button", name="Approve design").count() == 0
+    assert not page.console_errors
+
+
+def test_the_logo_is_chosen_confirmed_and_shown_before_approval(login_as, live_app, synthetic_tenant, tmp_path,
+                                                                 monkeypatch):
+    import io
+    import json
+    from PIL import Image
+    import modules.aria.routes as aria_routes
+    monkeypatch.setattr(aria_routes, "ARIA_TEMPLATE_DIR", tmp_path)
+    buf = io.BytesIO()
+    Image.new("RGBA", (300, 90), (138, 108, 49, 255)).save(buf, format="PNG")
+    digest = tpl_svc.store_logo(tmp_path, buf.getvalue())
+    tid = _template(synthetic_tenant, "UI logo choice", "policy_author")
+    db = database.get_db()
+    try:
+        db.execute("UPDATE aria_doc_templates SET logo_confirmed_at=NULL, logo_candidates_json=%s WHERE id=%s",
+                   (json.dumps([{"sha256": digest, "width_mm": 40, "placement": "header"}]), tid))
+        db.commit()
+    finally:
+        db.close()
+    page = login_as("policy_approver")
+    page.goto(f"{live_app}/aria/templates")
+    page.locator(f'.js-review-template[data-template-id="{tid}"]').click()
+    body = page.locator("#tplReviewBody")
+    body.get_by_text("before deciding").first.wait_for()
+    assert body.get_by_role("button", name="Approve design").count() == 0
+    image = body.locator(f'img[src$="/logos/{digest}.png"]').first
+    image.wait_for()
+    page.wait_for_function("img => img.complete && img.naturalWidth > 0", arg=image.element_handle())
+
+    body.locator(f'input[name="tplLogoChoice"][value="{digest}"]').check()
+    body.get_by_label("Our organization may use this logo in its documents").check()
+    with page.expect_response(f"**/aria/api/templates/{tid}/logo") as saved:
+        body.get_by_role("button", name="Save logo choice").click()
+    assert saved.value.status == 200, saved.value.text()
+    body.get_by_text("Chosen: shown in the header and cover.").wait_for()
+    db = database.get_db()
+    try:
+        row = db.execute("SELECT profile_json, preview_sha256, logo_confirmed_by FROM aria_doc_templates WHERE id=%s",
+                         (tid,)).fetchone()
+    finally:
+        db.close()
+    assert json.loads(row["profile_json"])["logo"]["sha256"] == digest
+    assert row["preview_sha256"] is None
+    assert row["logo_confirmed_by"] == synthetic_tenant["users"]["policy_approver"]["user_id"]
     assert not page.console_errors
 
 

@@ -710,8 +710,17 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
     else:
         from modules.aria.policy_design_renderer import render_policy, residue_issues
         from modules.aria.policy_template_profile import canonical
+        logo_png = None
+        if profile.get("logo"):
+            from modules.aria import policy_template_service as tpl_svc
+            from modules.aria.routes import ARIA_TEMPLATE_DIR
+            try:
+                logo_png = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"])
+            except tpl_svc.TemplateDesignError as exc:
+                raise InvalidTemplateError(exc.message) from None
+            (staging / "template_logo.png").write_bytes(logo_png)
         try:
-            rendered_doc, issues = render_policy(draft["body"], profile, {
+            rendered_doc, issues = render_policy(draft["body"], profile, logo_png=logo_png, meta={
                 "title": metadata.get("title", ""), "doc_id": reserved_doc_id or "", "version": version_str,
                 "framework_label": metadata.get("framework_label", ""), "doc_type": metadata.get("doc_type", ""),
                 "org_name": metadata.get("org_name", ""), "effective_date": metadata.get("effective_date"),

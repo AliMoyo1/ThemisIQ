@@ -41,7 +41,7 @@ def test_new_default_template_leaves_other_organizations_and_units_alone(test_db
     # Default scope is under test here; design extraction is covered in test_aria_template_design.py.
     from modules.aria import policy_template_service
     from tests.aria_template_helpers import DESIGN_PROFILE
-    monkeypatch.setattr(policy_template_service, "extract_design", lambda *a: (DESIGN_PROFILE, []))
+    monkeypatch.setattr(policy_template_service, "extract_design", lambda *a: (DESIGN_PROFILE, [], []))
     user = {"id": 900, "org_id": 1, "business_unit_id": 10, "username": "author", "roles": []}
     request = types.SimpleNamespace(state=types.SimpleNamespace(user=user),
                                     url=types.SimpleNamespace(path="/aria/api/templates"))

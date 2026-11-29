@@ -1883,11 +1883,11 @@ async def api_templates_upload(request: Request,
     stored_path = ARIA_TEMPLATE_DIR / stored
     stored_path.write_bytes(content)
     try:
-        profile, issues = await asyncio.to_thread(tpl_svc.extract_design, stored_path, file.filename or "")
+        profile, issues, logos = await asyncio.to_thread(tpl_svc.extract_design, stored_path, file.filename or "")
     except tpl_svc.TemplateDesignError as exc:
         stored_path.unlink(missing_ok=True)
         return JSONResponse({"error": exc.message}, exc.status)
-    design = tpl_svc.design_columns(profile, issues)
+    design = tpl_svc.design_columns(profile, issues, tpl_svc.store_logos(ARIA_TEMPLATE_DIR, logos))
 
     db = get_db()
     try:
@@ -1908,13 +1908,15 @@ async def api_templates_upload(request: Request,
             "INSERT INTO aria_doc_templates "
             "(name, description, doc_type, file_path, file_name, file_size, "
             " is_default, created_by, org_id, business_unit_id, file_sha256, "
-            " design_state, profile_json, profile_sha256, profile_issues_json, extractor_version) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " design_state, profile_json, profile_sha256, profile_issues_json, extractor_version, "
+            " logo_candidates_json) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (name.strip(), description.strip(), doc_type, stored,
              file.filename, len(content), int(is_default == "1"),
              user["id"], user.get("org_id"), user.get("business_unit_id"),
              hashlib.sha256(content).hexdigest(), design["design_state"], design["profile_json"],
-             design["profile_sha256"], design["profile_issues_json"], design["extractor_version"]),
+             design["profile_sha256"], design["profile_issues_json"], design["extractor_version"],
+             design["logo_candidates_json"]),
         )
         db.commit()
         log_audit(user, "aria", f"Uploaded template: {name}", "template", tid)
@@ -1975,18 +1977,18 @@ async def api_template_extract(request: Request, tid: int):
     if path.stat().st_size > tpl_svc.MAX_TEMPLATE_BYTES:
         return JSONResponse({"error": "Templates can be up to 25 MB. Upload a smaller copy."}, 413)
     try:
-        profile, issues = await asyncio.to_thread(tpl_svc.extract_design, path, row.get("file_name") or "")
+        profile, issues, logos = await asyncio.to_thread(tpl_svc.extract_design, path, row.get("file_name") or "")
     except tpl_svc.TemplateDesignError as exc:
         return JSONResponse({"error": exc.message}, exc.status)
-    design = tpl_svc.design_columns(profile, issues)
+    design = tpl_svc.design_columns(profile, issues, tpl_svc.store_logos(ARIA_TEMPLATE_DIR, logos))
     db = get_db()
     try:
         updated = db.execute(
             "UPDATE aria_doc_templates SET design_state=%s, profile_json=%s, profile_sha256=%s, "
-            "profile_issues_json=%s, extractor_version=%s, updated_at=CURRENT_TIMESTAMP "
+            "profile_issues_json=%s, extractor_version=%s, logo_candidates_json=%s, updated_at=CURRENT_TIMESTAMP "
             "WHERE id=%s AND design_state IS NULL",
             (design["design_state"], design["profile_json"], design["profile_sha256"],
-             design["profile_issues_json"], design["extractor_version"], tid),
+             design["profile_issues_json"], design["extractor_version"], design["logo_candidates_json"], tid),
         )
         if not getattr(updated, "rowcount", 0):
             return JSONResponse({"error": "Someone else read this design first. Reload the page."}, 409)
@@ -1998,7 +2000,7 @@ async def api_template_extract(request: Request, tid: int):
 
 
 @router.post("/api/templates/{tid}/preview")
-@require_capability("aria.policy.create")
+@require_capability("aria.policy.create", "aria.template.approve")
 async def api_template_preview(request: Request, tid: int):
     """Lay out sample content with the template's design and keep the PDF the reviewer will decide on."""
     from modules.aria import policy_template_service as tpl_svc
@@ -2010,8 +2012,10 @@ async def api_template_preview(request: Request, tid: int):
         db.close()
     if row.get("design_state") != "needs_review":
         return JSONResponse({"error": "Only a design waiting for review gets a new preview."}, 409)
+    profile = json.loads(row["profile_json"])
     try:
-        pdf = await asyncio.to_thread(tpl_svc.render_preview_pdf, json.loads(row["profile_json"]))
+        logo = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"]) if profile.get("logo") else None
+        pdf = await asyncio.to_thread(tpl_svc.render_preview_pdf, profile, logo)
     except tpl_svc.TemplateDesignError as exc:
         return JSONResponse({"error": exc.message}, exc.status)
     rel, digest = tpl_svc.store_preview(ARIA_TEMPLATE_DIR, pdf)
@@ -2048,6 +2052,87 @@ async def api_template_preview_pdf(request: Request, tid: int):
         raise HTTPException(404, "Preview missing")
     return FR(str(path), media_type="application/pdf", filename=f"template-{tid}-design-preview.pdf",
               content_disposition_type="attachment")
+
+
+@router.get("/api/templates/{tid}/logos/{sha256}.png")
+@require_module("aria")
+async def api_template_logo(request: Request, tid: int, sha256: str):
+    """One of this template's logo candidates, for the review panel. Only hashes listed on a template the person can
+    see are served."""
+    from modules.aria import policy_template_service as tpl_svc
+    from fastapi.responses import Response
+    db = get_db()
+    try:
+        row = _scoped_template(db, request.state.user, tid)
+    finally:
+        db.close()
+    if sha256 not in {c.get("sha256") for c in tpl_svc.candidates_of(row)}:
+        raise HTTPException(404, "Logo not found")
+    try:
+        data = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, sha256)
+    except tpl_svc.TemplateDesignError:
+        raise HTTPException(404, "Logo not found") from None
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600",
+                                                            "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/api/templates/{tid}/logo")
+@require_capability("aria.policy.create", "aria.template.approve")
+async def api_template_choose_logo(request: Request, tid: int):
+    """Choose the design's logo and where it goes, confirming the organization may use it; or record no logo."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Send sha256 (or null for no logo), header, cover and confirmed."}, 400)
+    sha = body.get("sha256")
+    if sha is not None and not isinstance(sha, str):
+        return JSONResponse({"error": "Choose one of the template's logos."}, 400)
+    db = get_db()
+    try:
+        row = _scoped_template(db, user, tid, include_inactive=False)
+        try:
+            profile = tpl_svc.choose_logo(db, row, user, sha or None, body.get("header") is True,
+                                          body.get("cover") is True, body.get("confirmed") is True)
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        db.commit()
+        action = f"Chose logo {sha[:12]} (use confirmed)" if sha else "Recorded no logo"
+        log_audit(user, "aria", f"{action} for template design: {row['name']}", "template", tid)
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "logo": profile.get("logo")})
+
+
+@router.post("/api/templates/{tid}/logo-upload")
+@require_capability("aria.policy.create", "aria.template.approve")
+async def api_template_upload_logo(request: Request, tid: int, file: UploadFile = File(...)):
+    """Add a PNG, JPEG or GIF logo when the template's own logo cannot be reused (for example a vector drawing)."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    db = get_db()
+    try:
+        row = _scoped_template(db, user, tid, include_inactive=False)
+        try:
+            candidates, meta = await asyncio.to_thread(tpl_svc.add_uploaded_logo, ARIA_TEMPLATE_DIR, row, raw)
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        updated = db.execute(
+            "UPDATE aria_doc_templates SET logo_candidates_json=%s, updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=%s AND design_state='needs_review'",
+            (json.dumps(candidates), tid),
+        )
+        if not getattr(updated, "rowcount", 0):
+            return JSONResponse({"error": "This template was decided meanwhile. Reload the page."}, 409)
+        db.commit()
+        log_audit(user, "aria", f"Uploaded a logo for template design: {row['name']}", "template", tid)
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "logo": meta})
 
 
 @router.post("/api/templates/{tid}/review")
@@ -2198,10 +2283,19 @@ async def apply_template_to_document(request: Request, doc_id: str,
 
         branded_name = f"branded_{uuid.uuid4().hex}.docx"
         branded_path = ARIA_UPLOAD_DIR / branded_name
+        from modules.aria import policy_template_service as tpl_svc
+        try:
+            logo = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"]) if profile.get("logo") else None
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
         try:
             from docx import Document as _Docx
+            from modules.aria.policy_design_renderer import add_header_logo
             restyled = _Docx(str(source_path))
             apply_profile(restyled, profile)
+            # The document keeps its own header when it has one; an empty header gets the approved logo.
+            if logo and not any(p.text.strip() or p.runs for s in restyled.sections for p in s.header.paragraphs):
+                add_header_logo(restyled, {**profile, "header": {"show_title": False}}, logo)
             restyled.save(str(branded_path))
         except Exception:
             branded_path.unlink(missing_ok=True)

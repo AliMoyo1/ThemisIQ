@@ -20,12 +20,20 @@
 .tpl-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .tpl-review textarea{width:100%;box-sizing:border-box}
 .tpl-muted{color:var(--muted);font-size:12px}
+.tpl-logo-wrap{display:flex;flex-direction:column;gap:8px}
+.tpl-logos{display:flex;flex-wrap:wrap;gap:10px}
+.tpl-logo-option{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer}
+.tpl-logo-img{max-height:48px;max-width:160px;object-fit:contain;background:var(--surface2, #fff);border-radius:4px}
+.tpl-check{display:flex;align-items:center;gap:8px;justify-content:flex-start}
+.tpl-check input,.tpl-logo-option input{width:auto;flex:none;margin:0;padding:0}
+.tpl-logo-option span{white-space:nowrap}
 </style>
 {% endblock %}
 
 {% block content %}
 <div class="page-header" id="tplPage" data-user-id="{{ user.id | int }}"
-     data-can-approve="{{ '1' if has_capability(user, 'aria.template.approve') else '0' }}">
+     data-can-approve="{{ '1' if has_capability(user, 'aria.template.approve') else '0' }}"
+     data-can-edit="{{ '1' if has_capability(user, 'aria.policy.create') or has_capability(user, 'aria.template.approve') else '0' }}">
   <div class="page-header-left">
     <div class="page-title">Document Templates</div>
     <div class="page-subtitle">Reuse the look of your Word templates in generated policy documents</div>
@@ -159,5 +167,5 @@
 
 {% block extra_scripts %}
 {{ super() }}
-<script src="/static/js/aria_templates.js?v=2"></script>
+<script src="/static/js/aria_templates.js?v=3"></script>
 {% endblock %}

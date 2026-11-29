@@ -3,8 +3,8 @@ ARIA design renderer (plans/2026-11-aria-template-build-ledger.md).
 
 Builds a fresh DOCX from a draft's own content and governed details, then gives it the look of an approved design
 profile. It never opens the uploaded template: every word in the output comes from the draft, so a sample cover that
-says "ISO 42001" cannot reach a PCI DSS document. The old branding_engine.apply_template kept the sample's body and
-is no longer used for new builds.
+says "ISO 42001" cannot reach a PCI DSS document. The one picture it places is the logo named in the approved design,
+as a clean PNG checked against that name. The old merger, which kept the sample's body, was removed.
 
 render_policy() returns the document and a list of issues; an issue with blocking=True stops a build.
 residue_issues() is the independent gate: it reads the finished document and refuses any framework name the draft did
@@ -12,16 +12,18 @@ not choose, outside the draft's own body text.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import re
 
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_TAB_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Pt, RGBColor, Twips
+from docx.shared import Mm, Pt, RGBColor, Twips
 
 from modules.aria.branding_engine import _sanitise, build_policy_docx
 
-RENDERER_VERSION = 1
+RENDERER_VERSION = 2  # 2: logo in header and on cover
 
 _STYLE_BY_ROLE = {"body": "Normal", "title": "Title", "subtitle": "Subtitle", "heading_1": "Heading 1",
                   "heading_2": "Heading 2", "heading_3": "Heading 3", "caption": "Caption"}
@@ -117,10 +119,55 @@ def _page_number(paragraph) -> None:
     paragraph._p.append(field)
 
 
-def _cover(document, meta: dict) -> tuple[list, list]:
+_LOGO_ALT = "Organization logo"
+
+
+def _checked_logo(profile: dict, logo_png: bytes | None) -> bytes | None:
+    """The approved logo's bytes, or None when the design has no logo. A missing or different picture refuses."""
+    logo = profile.get("logo")
+    if not logo:
+        return None
+    if not logo_png or hashlib.sha256(logo_png).hexdigest() != logo["sha256"]:
+        raise ValueError("The logo does not match the approved design.")
+    return logo_png
+
+
+def _picture(paragraph, png: bytes, width_mm: int) -> None:
+    shape = paragraph.add_run().add_picture(io.BytesIO(png), width=Mm(width_mm))
+    shape._inline.docPr.set("descr", _LOGO_ALT)
+
+
+def add_header_logo(document, profile: dict, logo_png: bytes | None, title: str = "") -> None:
+    """Header of every section: the logo on the left (when the design puts it there) and, when the design shows the
+    title, the title against the right margin."""
+    logo = _checked_logo(profile, logo_png)
+    show_title = bool(profile.get("header", {}).get("show_title") and title)
+    in_header = bool(logo and profile["logo"]["header"])
+    if not (in_header or show_title):
+        return
+    for section in document.sections:
+        paragraph = section.header.paragraphs[0]
+        paragraph.text = ""
+        if in_header:
+            _picture(paragraph, logo, min(profile["logo"]["width_mm"], 45))
+        if show_title:
+            if in_header:
+                usable = section.page_width - section.left_margin - section.right_margin
+                paragraph.paragraph_format.tab_stops.add_tab_stop(usable, WD_TAB_ALIGNMENT.RIGHT)
+                paragraph.add_run("\t" + title)
+            else:
+                paragraph.add_run(title)
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+
+
+def _cover(document, meta: dict, profile: dict, logo: bytes | None) -> tuple[list, list]:
     """Cover elements, built at the end of the document then moved to the front, and missing-field issues."""
     issues, made = [], []
     values = {}
+    if logo and profile["logo"]["cover"]:
+        paragraph = document.add_paragraph()
+        _picture(paragraph, logo, min(profile["logo"]["width_mm"], 80))
+        made.append(paragraph._p)
     for key, label in _REQUIRED:
         value = _sanitise(meta.get(key))
         if not value:
@@ -151,22 +198,21 @@ def _cover(document, meta: dict) -> tuple[list, list]:
     return made, issues
 
 
-def render_policy(body_markdown: str, profile: dict, meta: dict):
+def render_policy(body_markdown: str, profile: dict, meta: dict, logo_png: bytes | None = None):
     """Return (document, issues). meta holds governed draft values only: title, doc_id, version, framework_label,
-    doc_type, org_name, business_unit_name, effective_date, review_date, status. Nothing comes from a template."""
+    doc_type, org_name, business_unit_name, effective_date, review_date, status. The only thing taken from a
+    template besides its look is the logo a person chose and confirmed, checked against the approved design."""
+    logo = _checked_logo(profile, logo_png)
     document = build_policy_docx(body_markdown or "", include_preamble=False)
-    made, issues = _cover(document, meta)
+    made, issues = _cover(document, meta, profile, logo)
     body = document.element.body
     for index, element in enumerate(made):
         body.remove(element)
         body.insert(index, element)
     apply_profile(document, profile)
     title = _sanitise(meta.get("title"))
+    add_header_logo(document, profile, logo, title)
     for section in document.sections:
-        if profile.get("header", {}).get("show_title") and title:
-            header = section.header.paragraphs[0]
-            header.text = title
-            header.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         if profile.get("footer", {}).get("page_numbers"):
             footer = section.footer.paragraphs[0]
             footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
