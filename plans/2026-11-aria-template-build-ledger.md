@@ -98,6 +98,9 @@ Plan:
 | 2026-11-29 21:38 | After logos: real-PostgreSQL lane (PG18, own container) | 103 passed |
 | 2026-11-29 22:47 | After logos: full backend suite | 3,636 passed, 104 skipped, exit 0 (68 min) |
 | 2026-11-29 23:30 | After logos: full browser suite (`tests/ui`) | 835 passed, 2 skipped, exit 0 (43 min) |
+| 2026-11-30 09:53 | Rework (no approval chain, logo library, 056f3aa5): real-PostgreSQL lane (PG18, own container) | 103 passed |
+| 2026-11-30 11:30 | Rework: full backend suite | 3,637 passed, 104 skipped, exit 0 (97 min) |
+| 2026-11-30 12:23 | Rework: full browser suite (`tests/ui`) | 835 passed, 2 skipped, exit 0 (52 min) |
 
 PR 58 (base of this branch) merged 2026-11-29 19:42 CAT as f420fbab on the owner's go-ahead, after CI passed on 4badcd29.
 
