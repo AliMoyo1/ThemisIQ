@@ -17,6 +17,7 @@ from docx import Document as DocxDocument
 from modules.aria import policy_workflow_service as svc
 from modules.aria import policy_storage as storage
 from modules.aria import policy_preview as preview
+from tests.aria_template_helpers import ready_template_designs
 
 
 def _org(db, org_id=1):
@@ -72,6 +73,7 @@ def template(test_db, tmp_path, monkeypatch, actor):
         (actor["org_id"],),
     )
     test_db.commit()
+    ready_template_designs(test_db)
     row = test_db.execute("SELECT id FROM aria_doc_templates WHERE file_path='t1.docx'").fetchone()
     return row["id"]
 
@@ -209,8 +211,8 @@ def test_source_build_failure_leaves_draft_unchanged(test_db, actor, draft, temp
 
 
 def test_branding_failure_leaves_draft_unchanged(test_db, actor, draft, template, mock_conversion, monkeypatch):
-    import modules.aria.branding_engine as be
-    monkeypatch.setattr(be, "apply_template", lambda **k: (_ for _ in ()).throw(RuntimeError("branding boom")))
+    import modules.aria.policy_design_renderer as renderer
+    monkeypatch.setattr(renderer, "render_policy", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("branding boom")))
     with pytest.raises(svc.PolicyWorkflowError) as exc_info:
         svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
     assert exc_info.value.code == "INVALID_INPUT"

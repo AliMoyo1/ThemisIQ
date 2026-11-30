@@ -322,6 +322,52 @@ def test_grid_first_signoff_backfill_runs_on_real_postgres(pg):
         db.close()
 
 
+def test_template_design_and_logo_library_run_on_real_postgres(pg, tmp_path):
+    """The template design columns and the organization logo library exist after a fresh start, and adding, choosing
+    and removing a logo behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md, D10, D11)."""
+    import io
+    import json
+    from PIL import Image
+    from modules.aria import policy_template_service as tpl_svc
+    from modules.aria.policy_workflow_service import template_profile
+    from tests.aria_template_helpers import DESIGN_PROFILE
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        org = db.execute("INSERT INTO organizations (name, slug) VALUES ('Logo org','logo-org') RETURNING id"
+                         ).fetchone()[0]
+        user = db.execute("INSERT INTO users (username, email, full_name, password_hash, org_id) "
+                          "VALUES ('tpl-pg','tpl-pg@example.test','tpl-pg','x',%s) RETURNING id", (org,)).fetchone()[0]
+        buf = io.BytesIO()
+        Image.new("RGBA", (300, 90), (138, 108, 49, 255)).save(buf, format="PNG")
+        logo = tpl_svc.add_logo(db, tmp_path, org, {"id": user}, buf.getvalue(), "Main")
+        assert tpl_svc.add_logo(db, tmp_path, org, {"id": user}, buf.getvalue(), "Again")["id"] == logo["id"]
+        cols = tpl_svc.design_columns(db, tmp_path, org, {"id": user}, "PG", DESIGN_PROFILE, [], [])
+        tid = db.execute(
+            "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, "
+            "profile_json, profile_sha256, profile_issues_json, extractor_version) "
+            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (org, user, cols["design_state"], cols["profile_json"], cols["profile_sha256"],
+             cols["profile_issues_json"], cols["extractor_version"]),
+        ).fetchone()[0]
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        assert template_profile(row) == DESIGN_PROFILE
+        tpl_svc.choose_logo(db, row, logo["sha256"], True, True)
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        assert template_profile(row)["logo"]["sha256"] == logo["sha256"]
+        assert tpl_svc.logo_visible(db, org, logo["sha256"]) and [l["id"] for l in tpl_svc.list_logos(db, org)] == [logo["id"]]
+        _, changed = tpl_svc.remove_logo(db, org, logo["id"])
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        assert changed == 1 and "logo" not in json.loads(row["profile_json"]) and tpl_svc.list_logos(db, org) == []
+        template_profile(row)  # the stored hash follows the change
+    finally:
+        db.rollback()
+        db.close()
+
+
 def test_policy_import_document_index_upgrades_in_public_and_tenant_on_real_postgres(pg):
     """Annual imports must not retain the old one-import-per-document index."""
     pg.init_db()

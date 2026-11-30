@@ -7,11 +7,43 @@
 <span class="breadcrumb-current">Document Templates</span>
 {% endblock %}
 
+{% block head %}
+<style nonce="{{ request.state.csp_nonce }}">
+.tpl-state{margin-top:8px}
+.tpl-design{display:flex;flex-direction:column;gap:14px;font-size:13px;color:var(--text-mid)}
+.tpl-design h4{margin:0 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:var(--muted)}
+.tpl-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:6px 16px}
+.tpl-roles{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.tpl-roles th,.tpl-roles td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--border)}
+.tpl-swatch{display:inline-block;width:12px;height:12px;border-radius:3px;border:1px solid var(--border);vertical-align:-2px;margin-right:6px}
+.tpl-notes{margin:0;padding-left:18px}
+.tpl-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tpl-review textarea{width:100%;box-sizing:border-box}
+.tpl-muted{color:var(--muted);font-size:12px}
+.tpl-logo-wrap{display:flex;flex-direction:column;gap:8px}
+.tpl-logos{display:flex;flex-wrap:wrap;gap:10px}
+.tpl-logo-option{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer}
+.tpl-logo-img{max-height:48px;max-width:160px;object-fit:contain;background:var(--surface2, #fff);border-radius:4px}
+.tpl-check{display:flex;align-items:center;gap:8px;justify-content:flex-start}
+.tpl-check input,.tpl-logo-option input{width:auto;flex:none;margin:0;padding:0}
+.tpl-logo-option span{white-space:nowrap}
+.tpl-library{display:flex;flex-direction:column;gap:12px;margin-bottom:20px}
+.tpl-library-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px}
+.tpl-library-title{font-weight:600;font-size:14px;color:var(--text)}
+.tpl-library-item{display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:10px;border:1px solid var(--border);border-radius:8px;min-width:150px}
+.tpl-library-item .btn{padding:4px 10px;font-size:12px}
+.tpl-upload-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.tpl-upload-row input[type=text]{width:auto;flex:1 1 180px}
+.tpl-upload-row input[type=file]{width:auto;flex:1 1 220px}
+</style>
+{% endblock %}
+
 {% block content %}
-<div class="page-header">
+{% set can_edit = has_capability(user, 'aria.policy.create') %}
+<div class="page-header" id="tplPage" data-can-edit="{{ '1' if can_edit else '0' }}">
   <div class="page-header-left">
     <div class="page-title">Document Templates</div>
-    <div class="page-subtitle">Upload company branding templates to apply to policy documents</div>
+    <div class="page-subtitle">Reuse the look of your Word templates in generated policy documents</div>
   </div>
   <div class="page-actions">
     <button type="button" class="btn btn-primary" data-open-template-modal>
@@ -24,9 +56,44 @@
 <!-- Info card -->
 <div class="card" data-s="sa816a50">
   <div data-s="s0cd86b0">
-    <strong>How templates work:</strong> Upload a .docx file with your company branding (logo in header, footer text, font styles, colour scheme).
-    When you edit a policy document, choose a template to apply: the system will merge your policy content into the template's formatting automatically.
+    <strong>How templates work:</strong> ThemisIQ reads only the design of the .docx you upload: page size, margins, fonts, colours, heading and table styles, the logo, and whether the header shows the title and the footer page numbers.
+    No text from the file is ever copied into a document; every word comes from the document you build.
+    A template is ready to use as soon as it is uploaded, by everyone who builds policies here. A logo found in it is added to your organization's logos below.
   </div>
+</div>
+
+<!-- Organization logo library -->
+<div class="card tpl-library" id="tplLibrary">
+  <div class="tpl-library-head">
+    <div>
+      <div class="tpl-library-title">Your organization's logos</div>
+      <div class="tpl-muted">Anyone in your organization can pick these for a template. Removing one takes it off the templates that use it; documents already built keep theirs.</div>
+    </div>
+  </div>
+  {% if logos %}
+  <div class="tpl-logos">
+    {% for logo in logos %}
+    <div class="tpl-library-item">
+      <img class="tpl-logo-img" src="/aria/api/logos/{{ logo.sha256 }}.png" alt="{{ logo.name }}">
+      <span>{{ logo.name }}</span>
+      {% if can_edit %}
+      <button type="button" class="btn btn-secondary js-remove-logo" data-logo-id="{{ logo.id | int }}"
+              data-logo-name="{{ logo.name }}">Remove</button>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="tpl-muted">No logos yet. Upload one, or upload a template that has a logo in its header or on its cover.</div>
+  {% endif %}
+  {% if can_edit and user.org_id %}
+  <form class="tpl-upload-row" id="tplLogoForm">
+    <label for="tplLogoFile">Add a logo (PNG, JPEG or GIF, up to 2 MB)</label>
+    <input type="file" id="tplLogoFile" accept=".png,.jpg,.jpeg,.gif" required>
+    <input type="text" id="tplLogoName" maxlength="120" placeholder="Name, for example Main logo">
+    <button type="submit" class="btn btn-primary">Upload logo</button>
+  </form>
+  {% endif %}
 </div>
 
 {% if templates %}
@@ -50,9 +117,19 @@
           Uploaded by {{ tpl.created_by_name or 'Unknown' }}
           {% if tpl.created_at %} · {{ tpl.created_at | format_dt }}{% endif %}
         </div>
+        <div class="tpl-state">
+          {% if not tpl.is_active %}<span class="badge badge-draft">Retired</span>
+          {% elif tpl.design_state == 'ready' %}<span class="badge badge-complete">Ready to use</span>
+          {% else %}<span class="badge badge-draft">Design read on first use</span>{% endif %}
+        </div>
       </div>
     </div>
     <div data-s="s38bea00" data-sd="flex">
+      {% if tpl.is_active %}
+      <button type="button" class="btn btn-primary js-review-template" data-template-id="{{ tpl.id | int }}">
+        Design and logo
+      </button>
+      {% endif %}
       <a href="/aria/api/templates/{{ tpl.id }}/download" class="btn btn-secondary" data-s="sc12ef08">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="s96e3c53"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         Download
@@ -77,7 +154,7 @@
 <div class="modal-overlay" id="uploadTplModal">
   <div class="modal" data-s="sd2a2635">
     <div data-s="s6f01855" data-sd="flex">
-      <div class="modal-title">Upload Branding Template</div>
+      <div class="modal-title">Upload Template</div>
       <button type="button" data-close-template-modal aria-label="Close" data-s="s0f661b2" data-sd="flex">&#10005;</button>
     </div>
     <form id="tplUploadForm">
@@ -107,8 +184,20 @@
         <label data-s="s7029041" data-sd="block">Description</label>
         <textarea id="tpl-desc" rows="2" placeholder="Brief description of this template's branding..." data-s="scf39ab8"></textarea>
       </div>
-      <button type="submit" class="btn btn-primary" data-s="s0466783">Upload Template</button>
+      <p class="tpl-muted">Only the design and the logo are read. Sample text and other pictures in the file are not used.</p>
+      <button type="submit" class="btn btn-primary" data-s="s0466783">Upload template</button>
     </form>
+  </div>
+</div>
+
+<!-- Design review -->
+<div class="modal-overlay" id="tplReviewModal">
+  <div class="modal" data-s="sd2a2635">
+    <div data-s="s6f01855" data-sd="flex">
+      <div class="modal-title" id="tplReviewTitle">Template design</div>
+      <button type="button" data-close-review-modal aria-label="Close" data-s="s0f661b2" data-sd="flex">&#10005;</button>
+    </div>
+    <div class="tpl-design" id="tplReviewBody" aria-live="polite"></div>
   </div>
 </div>
 
@@ -116,5 +205,5 @@
 
 {% block extra_scripts %}
 {{ super() }}
-<script src="/static/js/aria_templates.js"></script>
+<script src="/static/js/aria_templates.js?v=4"></script>
 {% endblock %}

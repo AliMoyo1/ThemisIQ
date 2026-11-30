@@ -582,6 +582,36 @@ def _load_scoped_template(db, actor: dict, template_id: int) -> dict:
     return tpl
 
 
+def read_template_design(db, actor: dict, template: dict) -> dict:
+    """Read the design of a template uploaded before designs were read (D13), so it can be used at once. Blocking:
+    callers run on a worker thread. Returns the template row with its design."""
+    if template.get("design_state"):
+        return template
+    from modules.aria import policy_template_service as tpl_svc
+    from modules.aria.routes import ARIA_TEMPLATE_DIR
+    try:
+        read = tpl_svc.extract_stored(ARIA_TEMPLATE_DIR, template)
+        template = tpl_svc.save_read_design(db, ARIA_TEMPLATE_DIR, template, actor, *read)
+    except tpl_svc.TemplateDesignError as exc:
+        raise InvalidTemplateError(exc.message) from None
+    db.commit()
+    return template
+
+
+def template_profile(template: dict) -> dict:
+    """The template's design profile, revalidated and rehashed; anything else refuses the build."""
+    from modules.aria.policy_template_profile import ProfileError, profile_sha256, validate_profile
+    if template.get("design_state") != "ready" or not template.get("profile_json"):
+        raise InvalidTemplateError("This template's design has not been read. Upload the template again.")
+    try:
+        profile = validate_profile(json.loads(template["profile_json"]))
+    except (ProfileError, ValueError, TypeError):
+        raise InvalidTemplateError("This template's design is unreadable. Upload the template again.") from None
+    if profile_sha256(profile) != template.get("profile_sha256"):
+        raise InvalidTemplateError("This template's design is damaged. Upload the template again.")
+    return profile
+
+
 def _input_fingerprint(draft: dict, template_sha256: str) -> str:
     """Canonical fingerprint of everything that determines a build's output
     (section 7.3 step 1): unchanged inputs make a retry return the existing
@@ -615,7 +645,7 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
     """
     from modules.aria import policy_storage as storage
     from modules.aria import policy_preview as preview
-    from modules.aria.branding_engine import build_policy_docx, apply_template
+    from modules.aria.branding_engine import build_policy_docx
 
     draft = get_draft(db, actor, draft_id)
     if not _draft_can_edit(actor, draft):
@@ -629,7 +659,7 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
         raise StaleDraftError()
 
     template = None
-    template_abs_path = None
+    profile = None
     if uploaded:
         if template_id is not None:
             raise PolicyWorkflowError("INVALID_INPUT", "Composed DOCX already has its presentation; omit template_id.", 422)
@@ -644,13 +674,14 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
             raise PolicyWorkflowError("INVALID_INPUT", "Composed source changed or is missing.", 409)
         template_sha256 = "no-template"
     else:
-        template = _load_scoped_template(db, actor, template_id)
-        # Templates use their existing, separate storage root.
-        from modules.aria.routes import ARIA_TEMPLATE_DIR
-        template_abs_path = ARIA_TEMPLATE_DIR / template["file_path"]
-        if not template_abs_path.exists():
-            raise InvalidTemplateError("Template file is missing on disk.")
-        template_sha256 = storage.sha256_file(template_abs_path)
+        if template_id is None:
+            raise InvalidTemplateError("Choose a template to build the document with.")
+        template = read_template_design(db, actor, _load_scoped_template(db, actor, template_id))
+        # Only the template's design profile is used; the renderer never opens the uploaded file, so none of its
+        # sample text can reach the document (plans/2026-11-aria-template-build-ledger.md).
+        profile = template_profile(template)
+        from modules.aria.policy_design_renderer import RENDERER_VERSION
+        template_sha256 = f"profile:{template['profile_sha256']}:renderer:{RENDERER_VERSION}"
 
     fingerprint = _input_fingerprint(draft, template_sha256)
     if draft["state"] == "ready" and draft.get("build_input_sha256") == fingerprint:
@@ -691,21 +722,42 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
         import shutil
         shutil.copyfile(source_path, branded_path)
     else:
+        from modules.aria.policy_design_renderer import render_policy, residue_issues
+        from modules.aria.policy_template_profile import canonical
+        logo_png = None
+        if profile.get("logo"):
+            from modules.aria import policy_template_service as tpl_svc
+            from modules.aria.routes import ARIA_TEMPLATE_DIR
+            try:
+                logo_png = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"])
+            except tpl_svc.TemplateDesignError as exc:
+                raise InvalidTemplateError(exc.message) from None
+            (staging / "template_logo.png").write_bytes(logo_png)
         try:
-            apply_template(
-                source_path=str(source_path), template_path=str(template_abs_path),
-                output_path=str(branded_path), logo_path=template.get("logo_path"),
-                doc_title=metadata.get("title", ""), doc_id=reserved_doc_id or "",
-                version=version_str, framework=metadata.get("framework_label", ""),
-                author_name=actor.get("full_name", ""), generated_body=True,
-            )
+            rendered_doc, issues = render_policy(draft["body"], profile, logo_png=logo_png, meta={
+                "title": metadata.get("title", ""), "doc_id": reserved_doc_id or "", "version": version_str,
+                "framework_label": metadata.get("framework_label", ""), "doc_type": metadata.get("doc_type", ""),
+                "org_name": metadata.get("org_name", ""), "effective_date": metadata.get("effective_date"),
+                "review_date": metadata.get("review_date"),
+            })
         except Exception as exc:
-            raise PolicyWorkflowError("INVALID_INPUT", f"Branding failed: {exc}", 422) from exc
+            raise PolicyWorkflowError("INVALID_INPUT", "The document could not be laid out with this template.", 422) from exc
+        known = [r["name"] for r in db.execute("SELECT name FROM frameworks").fetchall()]
+        issues += residue_issues(
+            rendered_doc, body_text=draft["body"] or "",
+            chosen_text=" ".join(str(metadata.get(k) or "") for k in ("framework_label", "title", "org_name", "doc_type")),
+            known_labels=known)
+        blocking = [i for i in issues if i.get("blocking")]
+        if blocking:
+            names = ", ".join(i.get("field") or i.get("label") or i["code"] for i in blocking)
+            raise PolicyWorkflowError("INVALID_INPUT", f"The document cannot be built yet: {names}.", 422)
+        rendered_doc.save(str(branded_path))
+        # The exact approved profile travels with the build, so a later change to the template cannot change what
+        # this build was made from.
+        (staging / "template_profile.json").write_text(canonical(profile), encoding="ascii")
         if metadata.get("diagrams"):
-            # The legacy template merger copies OOXML paragraphs without
-            # copying their image relationships. Add diagrams to both output
-            # packages after that merge, so the PDF and committed DOCX carry
-            # the exact images the reviewer sees.
+            # Diagrams are added to both output packages after rendering, so the PDF and committed DOCX carry the
+            # exact images the reviewer sees.
             import io
             from docx import Document
             from docx.shared import Inches, Pt
@@ -751,16 +803,17 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
     source_rel = storage.relative_path(artifacts / "source.docx")
     branded_rel = storage.relative_path(artifacts / "branded.docx")
     preview_rel = storage.relative_path(artifacts / "preview.pdf")
+    snapshot_rel = None if uploaded else storage.relative_path(artifacts / "template_profile.json")
 
     now = utcnow().isoformat()
     updated = db.execute(
         "UPDATE aria_policy_drafts SET state='ready', lock_version=lock_version+1, "
         "template_id=%s, build_id=%s, build_input_sha256=%s, template_sha256=%s, "
-        "source_path=%s, branded_path=%s, preview_path=%s, "
+        "source_path=%s, branded_path=%s, preview_path=%s, template_snapshot_path=%s, "
         "source_sha256=%s, branded_sha256=%s, preview_sha256=%s, updated_at=%s "
         "WHERE id=%s AND lock_version=%s",
         (template_id, build_id, fingerprint, template_sha256,
-         source_rel, branded_rel, preview_rel,
+         source_rel, branded_rel, preview_rel, snapshot_rel,
          source_sha256, branded_sha256, preview_sha256, now,
          draft_id, expected_lock_version),
     )
@@ -901,15 +954,16 @@ def confirm_draft(db, actor: dict, draft_id: str, build_id: str, expected_lock_v
         "(org_id, business_unit_id, document_id, draft_id, base_version_id, "
         "version_major, version_minor, version, state, origin, body, metadata_json, "
         "identity_json, author_user_ids_json, input_sha256, source_sha256, branded_sha256, "
-        "preview_sha256, template_sha256, build_id, source_path, branded_path, preview_path, "
+        "preview_sha256, template_sha256, build_id, source_path, branded_path, preview_path, template_snapshot_path, "
         "template_id, renderer_manifest_json, renderer_manifest_sha256, created_by, created_at, lock_version) "
-        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'draft','authored',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1)",
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'draft','authored',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1)",
         (draft["org_id"], draft["business_unit_id"], document_id, draft["id"], draft.get("base_version_id"),
          draft["version_major"], draft["version_minor"], version_str, draft["body"], metadata,
          identity, draft.get("author_user_ids_json"), draft.get("input_sha256"),
          draft.get("source_sha256"), draft.get("branded_sha256"), draft.get("preview_sha256"),
          draft.get("template_sha256"), draft.get("build_id"), draft.get("source_path"),
-         draft.get("branded_path"), draft.get("preview_path"), draft.get("template_id"),
+         draft.get("branded_path"), draft.get("preview_path"), draft.get("template_snapshot_path"),
+         draft.get("template_id"),
          draft.get("renderer_manifest_json"), draft.get("renderer_manifest_sha256"),
          actor["id"], now),
     )

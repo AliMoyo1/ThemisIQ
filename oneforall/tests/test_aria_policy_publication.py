@@ -24,6 +24,7 @@ from modules.aria import policy_publication as pub
 from modules.aria import policy_storage as storage
 from modules.aria import policy_preview as preview
 from modules.aria import policy_workflow_service as svc
+from tests.aria_template_helpers import ready_template_designs
 
 
 def _org(db, org_id=1):
@@ -114,6 +115,7 @@ def _approve_a_policy(db, monkeypatch, *, org_id=1, bu_id=100, control_ref="A.1"
         "VALUES ('T1', 't1.docx', 't1.docx', %s, 1)", (org_id,)
     )
     db.commit()
+    ready_template_designs(db)
     template_id = db.execute(
         "SELECT id FROM aria_doc_templates WHERE file_path='t1.docx' AND org_id=%s", (org_id,)
     ).fetchone()["id"]
@@ -818,6 +820,7 @@ def _template_id(db, org_id):
         "VALUES ('T1', 't1.docx', 't1.docx', %s, 1)", (org_id,)
     )
     db.commit()
+    ready_template_designs(db)
     tid = db.execute("SELECT id FROM aria_doc_templates WHERE file_path='t1.docx'").fetchone()["id"]
     from modules.aria import policy_storage as storage
     template_dir = storage.ARIA_UPLOAD_DIR.parent / "aria_templates"

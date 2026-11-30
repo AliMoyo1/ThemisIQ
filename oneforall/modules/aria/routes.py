@@ -1829,10 +1829,12 @@ async def templates_page(request: Request):
             "ORDER BY t.is_default DESC, t.name",
             scope_params,
         ).fetchall()]
+        from modules.aria.policy_template_service import list_logos
+        logos = list_logos(db, user.get("org_id"))
     finally:
         db.close()
     return _aria_render(request, "templates.html", {
-        "user": user, "module": "aria", "templates": tpls,
+        "user": user, "module": "aria", "templates": tpls, "logos": logos,
     }, active_section="templates")
 
 
@@ -1865,12 +1867,14 @@ async def api_templates_upload(request: Request,
                                 description: str = Form(""),
                                 doc_type: str = Form("Policy"),
                                 is_default: str = Form("0")):
-    """Upload a new branding template (.docx)."""
+    """Upload a template (.docx). Its design (page, fonts, colours, tables, logo) is read in the isolated worker and
+    the template is ready to use at once; none of its text is ever copied into a document."""
+    from modules.aria import policy_template_service as tpl_svc
     user = request.state.user
     name, description, doc_type = _s(name), _s(description), _s(doc_type)
     content = await file.read()
-    if len(content) > ARIA_MAX_FILE:
-        return JSONResponse({"error": "File too large"}, 413)
+    if len(content) > tpl_svc.MAX_TEMPLATE_BYTES:
+        return JSONResponse({"error": "Templates can be up to 25 MB."}, 413)
 
     ext = Path(file.filename or "").suffix.lower()
     if ext != ".docx":
@@ -1878,10 +1882,19 @@ async def api_templates_upload(request: Request,
 
     ARIA_TEMPLATE_DIR.mkdir(parents=True, exist_ok=True)
     stored = f"{uuid.uuid4().hex}.docx"
-    (ARIA_TEMPLATE_DIR / stored).write_bytes(content)
+    stored_path = ARIA_TEMPLATE_DIR / stored
+    stored_path.write_bytes(content)
+    try:
+        profile, issues, logos = await asyncio.to_thread(tpl_svc.extract_design, stored_path, file.filename or "")
+    except tpl_svc.TemplateDesignError as exc:
+        stored_path.unlink(missing_ok=True)
+        return JSONResponse({"error": exc.message}, exc.status)
 
     db = get_db()
     try:
+        # Logos found in the template join the organization's library; the first is the template's logo.
+        design = tpl_svc.design_columns(db, ARIA_TEMPLATE_DIR, user.get("org_id"), user, name.strip(),
+                                        profile, issues, logos)
         # A new default replaces the default of the same document type in the uploader's own organization and
         # unit only; another organization's (or unit's) default is not theirs to clear.
         if is_default == "1":
@@ -1898,17 +1911,238 @@ async def api_templates_upload(request: Request,
         tid = insert_returning_id(db,
             "INSERT INTO aria_doc_templates "
             "(name, description, doc_type, file_path, file_name, file_size, "
-            " is_default, created_by, org_id, business_unit_id) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            " is_default, created_by, org_id, business_unit_id, file_sha256, "
+            " design_state, profile_json, profile_sha256, profile_issues_json, extractor_version) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (name.strip(), description.strip(), doc_type, stored,
              file.filename, len(content), int(is_default == "1"),
-             user["id"], user.get("org_id"), user.get("business_unit_id")),
+             user["id"], user.get("org_id"), user.get("business_unit_id"),
+             hashlib.sha256(content).hexdigest(), design["design_state"], design["profile_json"],
+             design["profile_sha256"], design["profile_issues_json"], design["extractor_version"]),
         )
         db.commit()
         log_audit(user, "aria", f"Uploaded template: {name}", "template", tid)
+    except Exception:
+        stored_path.unlink(missing_ok=True)
+        raise
     finally:
         db.close()
-    return JSONResponse({"ok": True, "id": tid}, status_code=201)
+    return JSONResponse({"ok": True, "id": tid, "design_state": design["design_state"]}, status_code=201)
+
+
+def _scoped_template(db, user, tid, *, include_inactive=True):
+    scope_sql, scope_params = template_scope_sql(user, include_inactive=include_inactive)
+    row = db.execute(
+        f"SELECT t.* FROM aria_doc_templates t WHERE t.id=%s AND {scope_sql}",
+        (tid, *scope_params),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Template not found")
+    return dict(row)
+
+
+@router.get("/api/templates/{tid}/design")
+@require_module("aria")
+async def api_template_design(request: Request, tid: int):
+    """The template's design profile, its notes and its logo."""
+    from modules.aria import policy_template_service as tpl_svc
+    db = get_db()
+    try:
+        row = _scoped_template(db, request.state.user, tid)
+    finally:
+        db.close()
+    return JSONResponse(tpl_svc.design_payload(row))
+
+
+@router.post("/api/templates/{tid}/extract")
+@require_capability("aria.policy.create")
+async def api_template_extract(request: Request, tid: int):
+    """Read the design of a template uploaded before designs were read. A build reads it too, the first time."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    db = get_db()
+    try:
+        row = _scoped_template(db, user, tid, include_inactive=False)
+    finally:
+        db.close()
+    if row.get("design_state") is not None:
+        return JSONResponse({"ok": True, "design_state": row["design_state"]})
+    try:
+        read = await asyncio.to_thread(tpl_svc.extract_stored, ARIA_TEMPLATE_DIR, row)
+    except tpl_svc.TemplateDesignError as exc:
+        return JSONResponse({"error": exc.message}, exc.status)
+    db = get_db()
+    try:
+        row = tpl_svc.save_read_design(db, ARIA_TEMPLATE_DIR, row, user, *read)
+        db.commit()
+        log_audit(user, "aria", f"Read template design: {row['name']}", "template", tid)
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "design_state": row["design_state"]})
+
+
+@router.post("/api/templates/{tid}/preview")
+@require_capability("aria.policy.create")
+async def api_template_preview(request: Request, tid: int):
+    """Lay out sample content with the template's design (and logo), to check the look before using it."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    db = get_db()
+    try:
+        row = _scoped_template(db, user, tid, include_inactive=False)
+    finally:
+        db.close()
+    if row.get("design_state") != "ready":
+        return JSONResponse({"error": "Read this template's design first."}, 409)
+    profile = json.loads(row["profile_json"])
+    try:
+        logo = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"]) if profile.get("logo") else None
+        pdf = await asyncio.to_thread(tpl_svc.render_preview_pdf, profile, logo)
+    except tpl_svc.TemplateDesignError as exc:
+        return JSONResponse({"error": exc.message}, exc.status)
+    rel, digest = tpl_svc.store_preview(ARIA_TEMPLATE_DIR, pdf)
+    db = get_db()
+    try:
+        updated = db.execute(
+            "UPDATE aria_doc_templates SET preview_path=%s, preview_sha256=%s, updated_at=CURRENT_TIMESTAMP "
+            "WHERE id=%s AND profile_sha256=%s",
+            (rel, digest, tid, row["profile_sha256"]),
+        )
+        if not getattr(updated, "rowcount", 0):
+            (ARIA_TEMPLATE_DIR / rel).unlink(missing_ok=True)
+            return JSONResponse({"error": "This template changed while the preview was made. Reload."}, 409)
+        db.commit()
+    finally:
+        db.close()
+    if row.get("preview_path"):
+        (ARIA_TEMPLATE_DIR / row["preview_path"]).unlink(missing_ok=True)
+    return JSONResponse({"ok": True})
+
+
+@router.get("/api/templates/{tid}/preview.pdf")
+@require_module("aria")
+async def api_template_preview_pdf(request: Request, tid: int):
+    from fastapi.responses import FileResponse as FR
+    db = get_db()
+    try:
+        row = _scoped_template(db, request.state.user, tid)
+    finally:
+        db.close()
+    if not row.get("preview_path"):
+        raise HTTPException(404, "No preview yet")
+    path = (ARIA_TEMPLATE_DIR / row["preview_path"]).resolve()
+    if not path.is_relative_to(ARIA_TEMPLATE_DIR.resolve()) or not path.is_file():
+        raise HTTPException(404, "Preview missing")
+    return FR(str(path), media_type="application/pdf", filename=f"template-{tid}-design-preview.pdf",
+              content_disposition_type="attachment")
+
+
+@router.post("/api/templates/{tid}/logo")
+@require_capability("aria.policy.create")
+async def api_template_choose_logo(request: Request, tid: int):
+    """Give the template one of the organization's logos and say where it goes, or no logo."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Send sha256 (or null for no logo), header and cover."}, 400)
+    sha = body.get("sha256")
+    if sha is not None and not isinstance(sha, str):
+        return JSONResponse({"error": "Choose one of your organization's logos."}, 400)
+    db = get_db()
+    try:
+        row = _scoped_template(db, user, tid, include_inactive=False)
+        try:
+            profile = tpl_svc.choose_logo(db, row, sha or None, body.get("header") is True, body.get("cover") is True)
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        db.commit()
+        action = f"Chose logo {sha[:12]}" if sha else "Removed the logo"
+        log_audit(user, "aria", f"{action} for template: {row['name']}", "template", tid)
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "logo": profile.get("logo")})
+
+
+# -- Organization logo library (D10) ------------------------------------------
+
+@router.get("/api/logos")
+@require_module("aria")
+async def api_logos_list(request: Request):
+    """The organization's logos, for anyone in it."""
+    from modules.aria import policy_template_service as tpl_svc
+    db = get_db()
+    try:
+        return JSONResponse(tpl_svc.list_logos(db, request.state.user.get("org_id")))
+    finally:
+        db.close()
+
+
+@router.get("/api/logos/{sha256}.png")
+@require_module("aria")
+async def api_logo_image(request: Request, sha256: str):
+    """A logo picture, served only to members of an organization whose library holds it."""
+    from modules.aria import policy_template_service as tpl_svc
+    from fastapi.responses import Response
+    db = get_db()
+    try:
+        visible = tpl_svc.logo_visible(db, request.state.user.get("org_id"), sha256)
+    finally:
+        db.close()
+    if not visible:
+        raise HTTPException(404, "Logo not found")
+    try:
+        data = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, sha256)
+    except tpl_svc.TemplateDesignError:
+        raise HTTPException(404, "Logo not found") from None
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600",
+                                                            "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/api/logos")
+@require_capability("aria.policy.create")
+async def api_logos_upload(request: Request, file: UploadFile = File(...), name: str = Form("")):
+    """Add a PNG, JPEG or GIF logo to the organization's library. It is re-encoded with the same bounded decoder
+    (2 MB, 2 megapixels) the policy cover logo uses, so only clean pixels are kept."""
+    from modules.aria import policy_template_service as tpl_svc
+    from modules.aria.policy_template_profile import normalize_logo
+    user = request.state.user
+    raw = await file.read(2 * 1024 * 1024 + 1)
+    png = await asyncio.to_thread(normalize_logo, raw)
+    label = _s(name).strip() or Path(file.filename or "").stem[:120] or "Logo"
+    db = get_db()
+    try:
+        try:
+            logo = tpl_svc.add_logo(db, ARIA_TEMPLATE_DIR, user.get("org_id"), user, png, _s(label))
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        db.commit()
+        log_audit(user, "aria", f"Added logo: {logo['name']}", "logo", logo["id"])
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "logo": logo}, status_code=201)
+
+
+@router.delete("/api/logos/{logo_id}")
+@require_capability("aria.policy.create")
+async def api_logos_remove(request: Request, logo_id: int):
+    """Remove a logo from the library and from the organization's templates that use it (D11)."""
+    from modules.aria import policy_template_service as tpl_svc
+    user = request.state.user
+    db = get_db()
+    try:
+        try:
+            logo, changed = tpl_svc.remove_logo(db, user.get("org_id"), logo_id)
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        db.commit()
+        log_audit(user, "aria", f"Removed logo: {logo['name']} (taken off {changed} template(s))", "logo", logo_id)
+    finally:
+        db.close()
+    return JSONResponse({"ok": True, "templates_changed": changed})
 
 
 @router.delete("/api/templates/{tid}")
@@ -2014,30 +2248,46 @@ async def apply_template_to_document(request: Request, doc_id: str,
             return JSONResponse({"error": "Template not found"}, 404)
         tpl = dict(tpl)
 
-        # Apply template using branding engine
-        from modules.aria.branding_engine import apply_template
-        source_path = ARIA_UPLOAD_DIR / doc["file_path"]
-        template_path = ARIA_TEMPLATE_DIR / tpl["file_path"]
-
-        if not source_path.exists():
+        # The template's design restyles the document's own pages; the template file is not opened and none of its
+        # text is added (plans/2026-11-aria-template-build-ledger.md, D8).
+        from modules.aria import policy_template_service as tpl_svc
+        from modules.aria.policy_workflow_service import PolicyWorkflowError, template_profile
+        from modules.aria.policy_design_renderer import apply_profile
+        if not tpl.get("design_state"):
+            try:
+                read = await asyncio.to_thread(tpl_svc.extract_stored, ARIA_TEMPLATE_DIR, tpl)
+            except tpl_svc.TemplateDesignError as exc:
+                return JSONResponse({"error": exc.message}, exc.status)
+            tpl = tpl_svc.save_read_design(db, ARIA_TEMPLATE_DIR, tpl, user, *read)
+            db.commit()
+        try:
+            profile = template_profile(tpl)
+        except PolicyWorkflowError as exc:
+            return JSONResponse({"error": exc.message}, 409)
+        source_path = (ARIA_UPLOAD_DIR / doc["file_path"]).resolve()
+        if not source_path.is_relative_to(ARIA_UPLOAD_DIR.resolve()) or not source_path.exists():
             return JSONResponse({"error": "Source document file missing"}, 404)
-        if not template_path.exists():
-            return JSONResponse({"error": "Template file missing"}, 404)
+        if source_path.suffix.lower() != ".docx":
+            return JSONResponse({"error": "A template design can be applied to Word documents only."}, 400)
 
         branded_name = f"branded_{uuid.uuid4().hex}.docx"
         branded_path = ARIA_UPLOAD_DIR / branded_name
-
-        apply_template(
-            source_path=str(source_path),
-            template_path=str(template_path),
-            output_path=str(branded_path),
-            logo_path=tpl.get("logo_path"),
-            doc_title=doc.get("title", ""),
-            doc_id=doc_id,
-            version=doc.get("version", "1.0"),
-            framework=doc.get("framework", ""),
-            author_name=user.get("full_name", ""),
-        )
+        try:
+            logo = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, profile["logo"]["sha256"]) if profile.get("logo") else None
+        except tpl_svc.TemplateDesignError as exc:
+            return JSONResponse({"error": exc.message}, exc.status)
+        try:
+            from docx import Document as _Docx
+            from modules.aria.policy_design_renderer import add_header_logo
+            restyled = _Docx(str(source_path))
+            apply_profile(restyled, profile)
+            # The document keeps its own header when it has one; an empty header gets the template's logo.
+            if logo and not any(p.text.strip() or p.runs for s in restyled.sections for p in s.header.paragraphs):
+                add_header_logo(restyled, {**profile, "header": {"show_title": False}}, logo)
+            restyled.save(str(branded_path))
+        except Exception:
+            branded_path.unlink(missing_ok=True)
+            return JSONResponse({"error": "The design could not be applied to this document."}, 422)
 
         # Update document record
         db.execute(

@@ -94,15 +94,18 @@ def _requires_remote_worker() -> bool:
     return os.name == "posix" and not settings.DEBUG
 
 
-def _extract_isolated(path: Path, ext: str, filename: str) -> dict:
-    """Run document parsing outside the web process and its secrets."""
+def _extract_isolated(path: Path, ext: str, filename: str, operation: str = "parse") -> dict:
+    """Run document parsing (or, for a template, design extraction) outside the web process and its secrets.
+    A rejected file raises ExtractionRejected, whose code says why without quoting the document."""
+    from modules.aria.policy_extract_protocol import ExtractionRejected, ExtractionUnavailable, check_result, request
     if _requires_remote_worker():
         # Production has no same-identity fallback. A missing worker is a
         # service error, never a reason to parse untrusted bytes in the app.
-        from modules.aria.policy_extract_protocol import ExtractionRejected, ExtractionUnavailable, request
         try:
-            return request(path, ext, filename, timeout=EXTRACT_TIMEOUT)
+            return request(path, ext, filename, timeout=EXTRACT_TIMEOUT, operation=operation)
         except ExtractionRejected as exc:
+            if operation != "parse":
+                raise
             raise IntakeError(422, "The file could not be safely parsed. Use a supported document or request manual review.") from exc
         except (ExtractionUnavailable, OSError) as exc:
             raise IntakeError(503, "Document extraction is temporarily unavailable. Please try again later.") from exc
@@ -119,17 +122,21 @@ def _extract_isolated(path: Path, ext: str, filename: str) -> dict:
 
     try:
         completed = subprocess.run(
-            [sys.executable, "-I", str(worker), str(path), ext, filename],
+            [sys.executable, "-I", str(worker), str(path), ext, filename, operation],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=clean_env, timeout=EXTRACT_TIMEOUT, check=False,
             preexec_fn=limits if os.name == "posix" else None,
         )
         if completed.returncode != 0 or len(completed.stdout) > 1_500_000:
             raise IntakeError(422, "Local extraction could not finish safely. Review the original manually.")
-        parsed = json.loads(completed.stdout)
-        if not isinstance(parsed, dict) or not isinstance(parsed.get("spans"), list):
-            raise ValueError("Invalid extraction response")
-        return parsed
+        try:
+            return check_result(json.loads(completed.stdout), operation)
+        except ExtractionRejected as exc:
+            if operation != "parse":
+                raise
+            raise IntakeError(422, "The file could not be safely parsed. Use a supported document or request manual review.") from exc
+        except ExtractionUnavailable as exc:
+            raise ValueError("Invalid extraction response") from exc
     except (subprocess.TimeoutExpired, OSError, ValueError, json.JSONDecodeError) as exc:
         raise IntakeError(422, "Local extraction timed out or failed. Review the original manually.") from exc
 

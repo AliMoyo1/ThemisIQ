@@ -4,13 +4,12 @@ PLAN-35 T03: DOCX builder and branding tests.
 Tests semantic structure (headings, lists, tables, emphasis, Unicode,
 control characters), not identical DOCX ZIP bytes -- package metadata and
 timestamps can legitimately differ between runs, per the plan's own
-instruction. Also proves the specific bug apply_template's generated_body
-mode exists to fix: a source document whose first heading doesn't match
-the legacy heuristic's narrow keyword list was silently dropped entirely.
+instruction. The template merger these tests once covered was removed;
+tests/test_aria_template_design.py covers the design renderer.
 """
 from docx import Document as DocxDocument
 
-from modules.aria.branding_engine import build_policy_docx, apply_template
+from modules.aria.branding_engine import build_policy_docx
 
 
 def _para_texts(doc):
@@ -148,116 +147,3 @@ def test_tab_and_newline_are_not_stripped():
     the legitimate whitespace this parser relies on to split lines."""
     doc = build_policy_docx("Line one\nLine two", include_preamble=False)
     assert _para_texts(doc) == ["Line one", "Line two"]
-
-
-# ─────────────────────────────────────────────────────────────────────────
-# apply_template's generated_body mode: the actual bug this task fixes
-# ─────────────────────────────────────────────────────────────────────────
-
-def _make_minimal_template(path):
-    doc = DocxDocument()
-    doc.add_paragraph("TEMPLATE COVER PAGE PLACEHOLDER")
-    doc.save(str(path))
-
-
-def test_heuristic_mode_drops_content_with_an_unrecognized_first_heading(tmp_path):
-    """Reproduces the exact bug: a generated document whose first heading
-    doesn't match _is_content_start's keyword list is silently dropped
-    entirely under the legacy (generated_body=False) heuristic."""
-    template_path = tmp_path / "template.docx"
-    _make_minimal_template(template_path)
-
-    source_path = tmp_path / "source.docx"
-    source_doc = build_policy_docx(
-        "# Data Retention Policy\n\nThis is the real policy body that must survive.",
-        include_preamble=False,
-    )
-    source_doc.save(str(source_path))
-
-    output_path = tmp_path / "branded_heuristic.docx"
-    apply_template(
-        source_path=str(source_path), template_path=str(template_path),
-        output_path=str(output_path), doc_title="Data Retention Policy",
-        generated_body=False,
-    )
-    result = DocxDocument(str(output_path))
-    all_text = " ".join(p.text for p in result.paragraphs)
-    assert "real policy body that must survive" not in all_text, (
-        "if this now passes, the heuristic's keyword list changed and this "
-        "regression test needs updating, not deleting"
-    )
-
-
-def test_generated_body_mode_preserves_the_same_content(tmp_path):
-    template_path = tmp_path / "template.docx"
-    _make_minimal_template(template_path)
-
-    source_path = tmp_path / "source.docx"
-    source_doc = build_policy_docx(
-        "# Data Retention Policy\n\nThis is the real policy body that must survive.\n\n"
-        "## Second Section\n\nMore content here.",
-        include_preamble=False,
-    )
-    source_doc.save(str(source_path))
-
-    output_path = tmp_path / "branded_generated.docx"
-    apply_template(
-        source_path=str(source_path), template_path=str(template_path),
-        output_path=str(output_path), doc_title="Data Retention Policy",
-        generated_body=True,
-    )
-    result = DocxDocument(str(output_path))
-    all_text = " ".join(p.text for p in result.paragraphs)
-    assert "real policy body that must survive" in all_text
-    assert "Second Section" in all_text
-    assert "More content here" in all_text
-    # The template's own front matter is still present, not replaced.
-    assert "TEMPLATE COVER PAGE PLACEHOLDER" in all_text
-
-
-def test_generated_body_mode_preserves_tables_too(tmp_path):
-    template_path = tmp_path / "template.docx"
-    _make_minimal_template(template_path)
-
-    source_path = tmp_path / "source.docx"
-    source_doc = build_policy_docx(
-        "# Roles\n\n| Role | Owner |\n|---|---|\n| Approver | CISO |",
-        include_preamble=False,
-    )
-    source_doc.save(str(source_path))
-
-    output_path = tmp_path / "branded_table.docx"
-    apply_template(
-        source_path=str(source_path), template_path=str(template_path),
-        output_path=str(output_path), doc_title="Roles",
-        generated_body=True,
-    )
-    result = DocxDocument(str(output_path))
-    assert len(result.tables) == 1
-    assert result.tables[0].cell(1, 1).text == "CISO"
-
-
-def test_legacy_heuristic_mode_still_copies_a_properly_prefaced_upload(tmp_path):
-    """Regression guard: generated_body=False (the existing, unchanged
-    default) must still behave exactly as before for a legacy-shaped
-    upload whose first real heading DOES match the heuristic."""
-    template_path = tmp_path / "template.docx"
-    _make_minimal_template(template_path)
-
-    source_path = tmp_path / "source.docx"
-    source_doc = DocxDocument()
-    source_doc.add_heading("Uploaded Document Cover Title", level=0)
-    h = source_doc.add_heading("1. Purpose", level=1)
-    source_doc.add_paragraph("This paragraph must survive.")
-    source_doc.save(str(source_path))
-
-    output_path = tmp_path / "branded_legacy.docx"
-    apply_template(
-        source_path=str(source_path), template_path=str(template_path),
-        output_path=str(output_path), doc_title="Uploaded Document",
-        generated_body=False,
-    )
-    result = DocxDocument(str(output_path))
-    all_text = " ".join(p.text for p in result.paragraphs)
-    assert "This paragraph must survive." in all_text
-    assert "Uploaded Document Cover Title" not in all_text  # cover still stripped

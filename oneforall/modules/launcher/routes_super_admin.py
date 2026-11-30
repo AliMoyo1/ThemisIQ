@@ -342,7 +342,7 @@ async def delete_org_user(request: Request, org_id: int, user_id: int):
             "events", "risk_register", "workflow_definitions", "comm_templates",
             "report_definitions", "api_keys", "webhooks", "calendar_events",
             "task_board", "email_reminders", "cross_module_links",
-            "aria_doc_templates", "aria_control_mappings",
+            "aria_doc_templates", "aria_logos", "aria_control_mappings",
             "grid_share_links", "grid_remote_sessions",
             "sentinel_lia", "erm_enterprise_risks",
             "erm_regulatory_obligations", "erm_assessments", "orm_rcsa_assessments",
