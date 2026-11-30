@@ -1632,6 +1632,14 @@ async def upload_document_revision(request: Request, doc_id: str,
         if not document_read_ok(user, doc):
             return JSONResponse({"error": "Document not found"}, 404)
 
+        # Legacy visibility is broader than write authority: check the owner
+        # before writing a replacement file to disk.
+        from modules.aria.policy_access import document_edit_ok
+        if doc.get("org_id") is None and doc.get("owner_user_id") != user.get("id") and not user.get("is_super_admin"):
+            return JSONResponse({"error": "Document not found"}, 404)
+        if not document_edit_ok(user, doc):
+            return JSONResponse({"error": "Document not found"}, 404)
+
         # PLAN-35 T08 (section 10.1): "Upload revision | Managed document
         # routes to the upload-candidate flow." A managed document's file
         # only ever changes through a draft build + confirm, never a
@@ -2098,7 +2106,7 @@ async def api_logo_image(request: Request, sha256: str):
         data = tpl_svc.load_logo(ARIA_TEMPLATE_DIR, sha256)
     except tpl_svc.TemplateDesignError:
         raise HTTPException(404, "Logo not found") from None
-    return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=3600",
+    return Response(data, media_type="image/png", headers={"Cache-Control": "private, no-store",
                                                             "X-Content-Type-Options": "nosniff"})
 
 
@@ -2206,7 +2214,7 @@ async def api_templates_download(request: Request, tid: int):
 # -- Apply Branding Template to Document ------------------------------------
 
 @router.post("/documents/{doc_id}/apply-template")
-@require_capability("aria.policy.edit_own")
+@require_capability("aria.policy.edit_own", "aria.policy.edit_any")
 async def apply_template_to_document(request: Request, doc_id: str,
                                       template_id: int = Form(...)):
     """Apply a branding template to the uploaded document revision."""
@@ -2218,8 +2226,14 @@ async def apply_template_to_document(request: Request, doc_id: str,
             return JSONResponse({"error": "Document not found"}, 404)
         doc = dict(doc)
         # PLAN-35 T08: this route had no org/BU scope check at all.
-        from modules.aria.policy_access import document_read_ok
+        from modules.aria.policy_access import document_read_ok, document_edit_ok
         if not document_read_ok(user, doc):
+            return JSONResponse({"error": "Document not found"}, 404)
+        # Unscoped legacy rows can be read for migration, but that does not
+        # grant another organization the right to rewrite their artifact.
+        if doc.get("org_id") is None and doc.get("owner_user_id") != user.get("id") and not user.get("is_super_admin"):
+            return JSONResponse({"error": "Document not found"}, 404)
+        if not document_edit_ok(user, doc):
             return JSONResponse({"error": "Document not found"}, 404)
 
         # PLAN-35 T08 (section 10.1): "Apply template | For managed
@@ -2231,6 +2245,13 @@ async def apply_template_to_document(request: Request, doc_id: str,
             return JSONResponse({
                 "error": "This document is managed by the policy workflow. "
                          "Build a draft with the chosen template instead of applying one directly.",
+            }, 409)
+
+        # A released or pending legacy file must keep its exact artifact.
+        # Rebranding it requires a new draft/revision with its own review.
+        if (doc.get("status") or "").casefold() != "draft":
+            return JSONResponse({
+                "error": "Only draft documents can be restyled directly. Start a new draft before review to change branding.",
             }, 409)
 
         if not doc.get("file_path"):
@@ -2289,13 +2310,27 @@ async def apply_template_to_document(request: Request, doc_id: str,
             branded_path.unlink(missing_ok=True)
             return JSONResponse({"error": "The design could not be applied to this document."}, 422)
 
-        # Update document record
-        db.execute(
+        # Approval, ownership or scope may change while the DOCX is rendered.
+        # Recheck the state in the write itself so a reviewed artifact cannot
+        # be replaced after the earlier read.
+        scope_checks = []
+        scope_params = []
+        for column in ("org_id", "business_unit_id", "owner_user_id"):
+            if doc.get(column) is None:
+                scope_checks.append(f"AND {column} IS NULL")
+            else:
+                scope_checks.append(f"AND {column}=%s")
+                scope_params.append(doc[column])
+        updated = db.execute(
             "UPDATE aria_documents SET "
             "branded_file_path=%s, template_id=%s, updated_at=CURRENT_TIMESTAMP "
-            "WHERE doc_id=%s",
-            (branded_name, template_id, doc_id),
+            "WHERE doc_id=%s AND LOWER(status)='draft' AND COALESCE(policy_workflow_managed,0)=0 "
+            + " ".join(scope_checks),
+            (branded_name, template_id, doc_id, *scope_params),
         )
+        if updated.rowcount != 1:
+            branded_path.unlink(missing_ok=True)
+            return JSONResponse({"error": "The document changed while the template was being applied. Reload and try again."}, 409)
         db.commit()
         log_audit(user, "aria",
                   f"Applied template '{tpl['name']}' to {doc_id}",

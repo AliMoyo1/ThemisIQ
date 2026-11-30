@@ -56,9 +56,9 @@
 <!-- Info card -->
 <div class="card" data-s="sa816a50">
   <div data-s="s0cd86b0">
-    <strong>How templates work:</strong> ThemisIQ reads only the design of the .docx you upload: page size, margins, fonts, colours, heading and table styles, the logo, and whether the header shows the title and the footer page numbers.
+    <strong>How templates work:</strong> ThemisIQ reads the design of the .docx you upload: page size, margins, fonts, colours, heading and table styles, potential header or cover images, and whether the header shows the title and the footer page numbers.
     No text from the file is ever copied into a document; every word comes from the document you build.
-    A template is ready to use as soon as it is uploaded, by everyone who builds policies here. A logo found in it is added to your organization's logos below.
+    A template is ready to use as soon as it is uploaded, by everyone who builds policies here. Images found in it are added to your organization's logo library as candidates. Check them and explicitly choose a logo in Design and logo before it is used in a new document.
   </div>
 </div>
 
@@ -184,7 +184,7 @@
         <label data-s="s7029041" data-sd="block">Description</label>
         <textarea id="tpl-desc" rows="2" placeholder="Brief description of this template's branding..." data-s="scf39ab8"></textarea>
       </div>
-      <p class="tpl-muted">Only the design and the logo are read. Sample text and other pictures in the file are not used.</p>
+      <p class="tpl-muted">Only the design is applied automatically. Header and cover images are saved as candidates; check any old branding or text in them before choosing one as a logo.</p>
       <button type="submit" class="btn btn-primary" data-s="s0466783">Upload template</button>
     </form>
   </div>
@@ -205,5 +205,5 @@
 
 {% block extra_scripts %}
 {{ super() }}
-<script src="/static/js/aria_templates.js?v=4"></script>
+<script src="/static/js/aria_templates.js?v=5"></script>
 {% endblock %}

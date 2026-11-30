@@ -227,11 +227,12 @@ def test_an_old_template_is_read_on_its_first_build(test_db, actor, draft, templ
     row = test_db.execute("SELECT design_state, profile_json FROM aria_doc_templates WHERE id=%s",
                           (template,)).fetchone()
     assert row["design_state"] == "ready" and "42001" not in row["profile_json"]
-    logo = json.loads(row["profile_json"])["logo"]
-    assert logo["header"] and logo["cover"]
+    assert "logo" not in json.loads(row["profile_json"])
     assert test_db.execute("SELECT COUNT(*) FROM aria_logos WHERE org_id=%s", (actor["org_id"],)).fetchone()[0] == 2
     branded = DocxDocument(str(storage.resolve_stored_path(result["branded_path"])))
     assert "42001" not in document_text(branded)
+    assert not branded.inline_shapes
+    assert not branded.sections[0].header._element.xpath(".//pic:pic")
 
 
 def test_build_refuses_a_damaged_design(test_db, actor, draft, template, mock_conversion):
@@ -289,7 +290,7 @@ def _upload(actor, payload, name, tmp_path, monkeypatch):
                              name=name, description="", doc_type="Policy", is_default="0"))
 
 
-def test_upload_makes_the_template_ready_and_files_its_logo_in_the_library(test_db, tmp_path, monkeypatch, actor):
+def test_upload_makes_the_template_ready_and_files_unselected_images_in_the_library(test_db, tmp_path, monkeypatch, actor):
     response = _upload(actor, _sample_with_logo(), "ISO look", tmp_path, monkeypatch)
     assert response.status_code == 201, response.body
     assert json.loads(response.body)["design_state"] == "ready"
@@ -297,9 +298,33 @@ def test_upload_makes_the_template_ready_and_files_its_logo_in_the_library(test_
     assert row["design_state"] == "ready" and row["file_sha256"] and "42001" not in row["profile_json"]
     logos = tpl_svc.list_logos(test_db, actor["org_id"])
     assert [l["source"] for l in logos] == ["template", "template"]
-    chosen = json.loads(row["profile_json"])["logo"]
-    header_logo = tp.extract_profile(_sample_with_logo())["logos"][0]["sha256"]
-    assert chosen == {"sha256": header_logo, "width_mm": 40, "header": True, "cover": True}
+    assert "logo" not in json.loads(row["profile_json"])
+    assert tp.extract_profile(_sample_with_logo())["logos"][0]["sha256"] in [l["sha256"] for l in logos]
+
+
+def test_sample_heading_inside_a_header_image_is_never_copied_without_selection(test_db, tmp_path, actor):
+    from PIL import Image, ImageDraw
+    from docx.shared import Mm
+
+    picture = Image.new("RGB", (800, 180), "white")
+    ImageDraw.Draw(picture).text((20, 60), "ISO 42001 AUDIT TEMPLATE", fill="black")
+    png = io.BytesIO()
+    picture.save(png, format="PNG")
+    sample = DocxDocument()
+    sample.sections[0].header.paragraphs[0].add_run().add_picture(io.BytesIO(png.getvalue()), width=Mm(40))
+    sample.add_paragraph("Sample body")
+    payload = io.BytesIO()
+    sample.save(payload)
+    extracted = tp.extract_profile(payload.getvalue())
+    assert len(extracted["logos"]) == 1
+    cols = tpl_svc.design_columns(test_db, tmp_path, actor["org_id"], actor, "Old audit template",
+                                  extracted["profile"], extracted["issues"], tp.validate_logos(extracted["logos"]))
+    profile = json.loads(cols["profile_json"])
+    assert "logo" not in profile
+    rendered, _ = render_policy("PCI DSS audit work", profile,
+                                {"title": "PCI DSS Audit", "doc_id": "PCI-1", "version": "1.0"})
+    assert not rendered.inline_shapes
+    assert not rendered.sections[0].header._element.xpath(".//pic:pic")
 
 
 def test_upload_of_a_linked_template_is_refused_and_leaves_nothing_behind(test_db, tmp_path, monkeypatch, actor):
@@ -443,6 +468,7 @@ def test_removing_a_logo_takes_it_off_the_templates_that_use_it(test_db, tmp_pat
     assert changed == 1 and "logo" not in json.loads(stored["profile_json"])
     assert stored["profile_sha256"] == tp.profile_sha256(json.loads(stored["profile_json"]))
     assert tpl_svc.list_logos(test_db, actor["org_id"]) == []
+    assert not tpl_svc.logo_visible(test_db, actor["org_id"], ours["sha256"])
     assert tpl_svc.load_logo(tmp_path, ours["sha256"])  # the file stays for documents already built
 
 
@@ -461,8 +487,14 @@ def test_logo_routes_serve_the_picture_to_its_organization_only(test_db, tmp_pat
     assert logo["name"] == "brand"
     image = asyncio.run(unwrap(aria_routes.api_logo_image)(req(actor), logo["sha256"]))
     assert image.status_code == 200 and image.body.startswith(b"\x89PNG")
+    assert image.headers["cache-control"] == "private, no-store"
     with pytest.raises(HTTPException) as exc:
         asyncio.run(unwrap(aria_routes.api_logo_image)(req({**actor, "org_id": 2}), logo["sha256"]))
+    assert exc.value.status_code == 404
+    removed = asyncio.run(unwrap(aria_routes.api_logos_remove)(req(actor), logo["id"]))
+    assert removed.status_code == 200
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(unwrap(aria_routes.api_logo_image)(req(actor), logo["sha256"]))
     assert exc.value.status_code == 404
 
 

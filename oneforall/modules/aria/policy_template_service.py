@@ -99,18 +99,20 @@ def extract_stored(template_dir: Path, template: dict) -> tuple[dict, list, list
 
 def design_columns(db, template_dir: Path, org_id, actor: dict, source_name: str, profile: dict, issues: list,
                    logos: list) -> dict:
-    """Columns for a template whose design was just read. Logos found in it join the organization's library and the
-    first becomes the template's logo, in the header and on the cover. A template of no organization (shared) carries
-    no logo: one organization's logo must never reach another's documents (D12)."""
+    """Store extracted pictures as organization logo candidates without selecting one.
+
+    A header or cover picture can contain sample text or a previous client's identity.
+    The author must explicitly choose a library image before it enters generated files.
+    Shared templates never carry an organization's logo (D12).
+    """
     from modules.aria.policy_template_profile import EXTRACTOR_VERSION
     profile = dict(profile)
+    profile.pop("logo", None)  # only choose_logo may attach a library image
     if org_id is not None:
         for meta, png in logos:
             digest = store_logo(template_dir, png)
-            if _library_add(db, org_id, actor.get("id"), digest, f"From {source_name}"[:120], "template",
-                            int(meta.get("width_mm") or 40)) and "logo" not in profile:
-                profile["logo"] = {"sha256": digest, "width_mm": int(meta.get("width_mm") or 40),
-                                   "header": True, "cover": True}
+            _library_add(db, org_id, actor.get("id"), digest, f"From {source_name}"[:120], "template",
+                         int(meta.get("width_mm") or 40))
     profile = validate_profile(profile)
     return {"design_state": "ready", "profile_json": canonical(profile), "profile_sha256": profile_sha256(profile),
             "profile_issues_json": json.dumps(issues), "extractor_version": EXTRACTOR_VERSION}
@@ -196,7 +198,8 @@ def logo_visible(db, org_id, sha256: str) -> bool:
     """A logo file is served only to members of an organization whose library holds it."""
     if org_id is None:
         return False
-    return db.execute("SELECT 1 FROM aria_logos WHERE org_id=%s AND sha256=%s", (org_id, sha256)).fetchone() is not None
+    return db.execute("SELECT 1 FROM aria_logos WHERE org_id=%s AND sha256=%s AND is_active=1",
+                      (org_id, sha256)).fetchone() is not None
 
 
 def add_logo(db, template_dir: Path, org_id, actor: dict, png: bytes | None, name: str) -> dict:

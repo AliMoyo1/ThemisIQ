@@ -60,7 +60,7 @@
     try {
       await ApiClient.withButtonState(button, {pendingLabel: 'Reading design...', fn: () => ApiClient.request(
         '/aria/api/templates', {method: 'POST', body, timeoutMs: 120000, actionId: 'aria.template_upload'})});
-      showToast('Template uploaded and ready to use.');
+      showToast('Template ready. Review any extracted images and choose a logo in Design and logo.');
       reload();
     } catch (error) { fail(error); }
   });
@@ -192,7 +192,7 @@
     const wrap = el('div', null, 'tpl-logo-wrap');
     const chosen = design.logo;
     const where = chosen ? [chosen.header ? 'header' : '', chosen.cover ? 'cover' : ''].filter(Boolean).join(' and ') : '';
-    wrap.append(el('p', chosen ? `Chosen: shown in the ${where}.` : 'This template carries no logo.'));
+    wrap.append(el('p', chosen ? `Chosen: shown in the ${where}.` : 'No logo selected. Images from the sample template are never applied until you choose one.'));
     if (chosen) wrap.append(logoImage(chosen.sha256, 'Chosen logo'));
     if (!canEdit) return section('Logo', wrap);
     if (design.shared) {
