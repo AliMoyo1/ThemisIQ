@@ -382,10 +382,6 @@ async function openEditModal(doc) {
       var opt = document.createElement('option');
       opt.value = t.id;
       opt.textContent = t.name + ' (' + t.doc_type + ')' + (t.is_default ? ' ★' : '');
-      if (t.design_state !== 'approved') {
-        opt.disabled = true;
-        opt.textContent += ' (design needs review)';
-      }
       sel.appendChild(opt);
     });
     if (doc.template_id) sel.value = doc.template_id;

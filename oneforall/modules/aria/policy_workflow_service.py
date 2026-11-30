@@ -582,19 +582,33 @@ def _load_scoped_template(db, actor: dict, template_id: int) -> dict:
     return tpl
 
 
-def approved_profile(template: dict) -> dict:
-    """The template's approved design profile, revalidated and rehashed; anything else refuses the build."""
+def read_template_design(db, actor: dict, template: dict) -> dict:
+    """Read the design of a template uploaded before designs were read (D13), so it can be used at once. Blocking:
+    callers run on a worker thread. Returns the template row with its design."""
+    if template.get("design_state"):
+        return template
+    from modules.aria import policy_template_service as tpl_svc
+    from modules.aria.routes import ARIA_TEMPLATE_DIR
+    try:
+        read = tpl_svc.extract_stored(ARIA_TEMPLATE_DIR, template)
+        template = tpl_svc.save_read_design(db, ARIA_TEMPLATE_DIR, template, actor, *read)
+    except tpl_svc.TemplateDesignError as exc:
+        raise InvalidTemplateError(exc.message) from None
+    db.commit()
+    return template
+
+
+def template_profile(template: dict) -> dict:
+    """The template's design profile, revalidated and rehashed; anything else refuses the build."""
     from modules.aria.policy_template_profile import ProfileError, profile_sha256, validate_profile
-    if template.get("design_state") != "approved" or not template.get("profile_json"):
-        raise InvalidTemplateError(
-            "This template's design has not been approved yet. Open ARIA, Templates, review the template's design "
-            "and approve it, then build again.")
+    if template.get("design_state") != "ready" or not template.get("profile_json"):
+        raise InvalidTemplateError("This template's design has not been read. Upload the template again.")
     try:
         profile = validate_profile(json.loads(template["profile_json"]))
     except (ProfileError, ValueError, TypeError):
         raise InvalidTemplateError("This template's design is unreadable. Upload the template again.") from None
     if profile_sha256(profile) != template.get("profile_sha256"):
-        raise InvalidTemplateError("This template's design changed after approval. Review it again.")
+        raise InvalidTemplateError("This template's design is damaged. Upload the template again.")
     return profile
 
 
@@ -662,10 +676,10 @@ def build_draft(db, actor: dict, draft_id: str, template_id: int, expected_lock_
     else:
         if template_id is None:
             raise InvalidTemplateError("Choose a template to build the document with.")
-        template = _load_scoped_template(db, actor, template_id)
-        # Only the template's approved design profile is used; the uploaded file is never opened here, so none of
-        # its sample text can reach the document (plans/2026-11-aria-template-build-ledger.md).
-        profile = approved_profile(template)
+        template = read_template_design(db, actor, _load_scoped_template(db, actor, template_id))
+        # Only the template's design profile is used; the renderer never opens the uploaded file, so none of its
+        # sample text can reach the document (plans/2026-11-aria-template-build-ledger.md).
+        profile = template_profile(template)
         from modules.aria.policy_design_renderer import RENDERER_VERSION
         template_sha256 = f"profile:{template['profile_sha256']}:renderer:{RENDERER_VERSION}"
 

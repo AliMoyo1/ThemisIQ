@@ -330,17 +330,12 @@
       var opt = document.createElement('option');
       opt.value = String(t.id);
       opt.textContent = t.name + (t.is_default ? ' (default)' : '');
-      // Only an approved design can build a document (the server refuses the rest too).
-      if (t.design_state !== 'approved') {
-        opt.disabled = true;
-        opt.textContent += ' (design needs review)';
-      }
       selectEl.appendChild(opt);
     });
     if (currentTemplateId) {
       selectEl.value = String(currentTemplateId);
     } else {
-      var def = templates.filter(function (t) { return t.is_default && t.design_state === 'approved'; })[0];
+      var def = templates.filter(function (t) { return t.is_default; })[0];
       if (def) selectEl.value = String(def.id);
     }
   }

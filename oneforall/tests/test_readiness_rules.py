@@ -164,8 +164,8 @@ def confirmed_version(test_db, tmp_path, monkeypatch):
         "VALUES ('T1', 't1.docx', 't1.docx', 1, 1)"
     )
     test_db.commit()
-    from tests.aria_template_helpers import approve_template_designs
-    approve_template_designs(test_db)
+    from tests.aria_template_helpers import ready_template_designs
+    ready_template_designs(test_db)
     template_id = test_db.execute("SELECT id FROM aria_doc_templates WHERE file_path='t1.docx'").fetchone()["id"]
 
     draft = svc.create_draft_from_generation(

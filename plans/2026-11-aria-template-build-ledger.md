@@ -30,6 +30,33 @@ by a clean renderer that never opens the uploaded file. This is the fix for the 
 | D7 | The leftover-label check compares the output against every framework name the platform knows, not against text read from the sample. | The renderer never reads sample text, and the profile stores no text, so a source-independent check is both possible and stronger. | A policy body that legitimately names another framework shows a warning the reviewer reads. | Extend `residue_issues` with source-observed labels if mapped layout arrives. |
 | D8 | The legacy "apply template" action on uploaded documents now applies the approved design (page, fonts, colours, tables) to the document itself, without the template's cover or text. | The old merge inserted the sample body; restyling keeps the document's own words. | The template's cover page is no longer added. | none planned |
 
+## Rework 2026-11-30: no approval chain (owner instruction)
+
+Owner, 2026-11-30: "uploader can approve ... let who ever has access to it be able to upload a logo, store it, have it
+accessible to people in the same organization, store templates for reuse. There is no need for an approver chain here,
+its complicating a feature." Chat instruction, not sign-off. This supersedes D3 (confirmation and approval parts), D4
+and D5.
+
+Plan:
+1. A template is ready to use as soon as its design is read (state `ready`). No review, no approver, no rejection.
+   The `aria.template.approve` capability, the review route, the four-eyes rule and the review columns are removed.
+2. Organization logo library (new table `aria_logos`): anyone who can use the policy generator (`aria.policy.create`)
+   uploads a logo, which every member of the same organization can then pick. Logos found in an uploaded template
+   join the library automatically and the first one becomes that template's logo (header and cover).
+3. Anyone with `aria.policy.create` changes a template's logo (pick from the library, or none) and can remove a logo
+   from the library.
+4. Old templates (design not read) are read automatically the first time a document is built with them, so no deploy
+   step is needed. The Templates page can also read one on demand.
+5. The preview stays, as an optional check.
+
+| ID | Decision | Why | Cost | How to change |
+| --- | --- | --- | --- | --- |
+| D9 | No approval: a template is usable the moment its design is read. | Owner instruction. The safety fix (no sample text in documents) comes from the clean renderer and the leftover-label check, not from the approval, so both stay. | No second person looks at a template before use. | Bring back a state between read and ready. |
+| D10 | Logos live in one library per organization (`aria_logos`), shared across its units. Uploading, picking and removing need `aria.policy.create`. No right-of-use confirmation. | Owner instruction: reusable by everyone in the organization. Templates stay scoped to their unit as before. | Any policy author can change the logo every template of the organization uses. | Add a capability check on the logo routes. |
+| D11 | Removing a logo from the library takes it off the organization's templates that use it. Documents already built keep theirs (each build keeps its own copy). | People expect a removed logo to stop appearing. | none | Leave templates untouched in `remove_logo`. |
+| D12 | A shared template (no organization) carries no logo. | A logo of one organization must never show on another's documents. | Shared templates have no logo; upload a copy for the organization to get one. | none planned |
+| D13 | Old templates are read on first build (and on demand). | Removes the deploy chore D5 created. | The first build with an old template takes a few seconds longer. | Remove the read from `build_draft`. |
+
 ## Change log
 
 | When (CAT) | Change |
@@ -49,6 +76,8 @@ by a clean renderer that never opens the uploaded file. This is the fix for the 
 
 | 2026-11-29 | Logos (D3 reversed): `policy_template_profile` finds header and cover pictures, `normalize_logo` (Pillow, worker side) re-encodes them, `validate_logos` checks the reply; extractor version 2. Profile gains `logo` {sha256, width_mm, header, cover}. Columns `logo_candidates_json`, `logo_confirmed_by`, `logo_confirmed_at`. Service: `store_logo(s)`, `load_logo` (hash-checked, fingerprint-named path only), `add_uploaded_logo`, `choose_logo` (candidate of this template only, confirmation required, clears the preview, conditional update); `decide` refuses approval until the logo is decided. Renderer version 2: logo on the cover and in every header (title against the right margin), refused when the bytes differ from the approved hash. `build_draft` loads and checks the logo and keeps `template_logo.png` with the build. Routes: logo image (only hashes listed on a template the person can see), choose logo, upload logo. Preview, logo choice and upload accept `aria.policy.create` or `aria.template.approve` (an approver must be able to make the preview the panel asks them to open). Legacy restyle adds the logo to an empty header. Panel: logo choices with images, placement, confirmation, upload. Inventory 1,320 routes. |
 | 2026-11-29 | Tests: 10 logo tests in `test_aria_template_design.py`, a browser test of choosing and confirming a logo; review fixtures record a logo decision. |
+| 2026-11-30 | Rework (D9 to D13): `aria.template.approve`, the review route, `decide`, the four-eyes rule and the columns `reviewed_by`, `reviewed_at`, `review_note`, `logo_candidates_json`, `logo_confirmed_by`, `logo_confirmed_at` removed (never deployed). Upload sets `design_state='ready'`. New table `aria_logos` (org, sha256, name, source, width, active; unique per org and hash); service `list_logos`, `add_logo`, `remove_logo` (also takes the logo off the organization's templates), `logo_visible`, `choose_logo` (active logo of the template's organization only; shared templates refused); `design_columns` files logos found in a template into the library and makes the first the template's logo. Routes: `GET/POST /aria/api/logos`, `DELETE /aria/api/logos/{id}`, `GET /aria/api/logos/{sha}.png` (organization members only); template logo upload, template logo image and review routes removed; preview and logo choice need `aria.policy.create`. `build_draft` and the legacy restyle read an old template's design on first use (`read_template_design`, `template_profile`). Templates page: logo library card (upload, remove), "Ready to use" badge, "Design and logo" panel without approval. Picker scripts and their version bumps returned to master (nothing is disabled any more). User delete clears `aria_logos.created_by`. Inventory 1,321 routes. |
+| 2026-11-30 | Tests: template design file rewritten for the library (34 tests, including first-build read of an old template, organization-only logo serving, library limit, removal), PG lane test of the library, browser tests (pick a library logo, upload and remove a logo, read-only view for a person without `aria.policy.create`, old template). |
 
 ## Test results
 

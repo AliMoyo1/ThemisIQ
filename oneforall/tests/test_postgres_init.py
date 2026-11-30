@@ -322,37 +322,49 @@ def test_grid_first_signoff_backfill_runs_on_real_postgres(pg):
         db.close()
 
 
-def test_template_design_review_runs_on_real_postgres(pg):
-    """Design review columns exist after a fresh start, and the conditional approval and the approved-profile check
-    behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md)."""
+def test_template_design_and_logo_library_run_on_real_postgres(pg, tmp_path):
+    """The template design columns and the organization logo library exist after a fresh start, and adding, choosing
+    and removing a logo behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md, D10, D11)."""
+    import io
+    import json
+    from PIL import Image
     from modules.aria import policy_template_service as tpl_svc
-    from modules.aria.policy_workflow_service import approved_profile
+    from modules.aria.policy_workflow_service import template_profile
     from tests.aria_template_helpers import DESIGN_PROFILE
     pg.init_db()
     db = pg.get_db_bypass_rls()
     try:
-        uploader, reviewer = (db.execute(
-            "INSERT INTO users (username, email, full_name, password_hash) VALUES (%s,%s,%s,'x') RETURNING id",
-            (name, f"{name}@example.test", name)).fetchone()[0] for name in ("tpl-up", "tpl-rev"))
-        cols = tpl_svc.design_columns(DESIGN_PROFILE, [])
+        org = db.execute("INSERT INTO organizations (name, slug) VALUES ('Logo org','logo-org') RETURNING id"
+                         ).fetchone()[0]
+        user = db.execute("INSERT INTO users (username, email, full_name, password_hash, org_id) "
+                          "VALUES ('tpl-pg','tpl-pg@example.test','tpl-pg','x',%s) RETURNING id", (org,)).fetchone()[0]
+        buf = io.BytesIO()
+        Image.new("RGBA", (300, 90), (138, 108, 49, 255)).save(buf, format="PNG")
+        logo = tpl_svc.add_logo(db, tmp_path, org, {"id": user}, buf.getvalue(), "Main")
+        assert tpl_svc.add_logo(db, tmp_path, org, {"id": user}, buf.getvalue(), "Again")["id"] == logo["id"]
+        cols = tpl_svc.design_columns(db, tmp_path, org, {"id": user}, "PG", DESIGN_PROFILE, [], [])
         tid = db.execute(
-            "INSERT INTO aria_doc_templates (name, file_path, file_name, created_by, design_state, profile_json, "
-            "profile_sha256, profile_issues_json, extractor_version, preview_sha256, logo_confirmed_at) "
-            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,'pv','2026-11-29') RETURNING id",
-            (uploader, cols["design_state"], cols["profile_json"], cols["profile_sha256"],
+            "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, "
+            "profile_json, profile_sha256, profile_issues_json, extractor_version) "
+            "VALUES ('PG design','p.docx','p.docx',%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (org, user, cols["design_state"], cols["profile_json"], cols["profile_sha256"],
              cols["profile_issues_json"], cols["extractor_version"]),
         ).fetchone()[0]
         db.commit()
         row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
-        tpl_svc.decide(db, row, {"id": reviewer}, "approve", "pv", "")
+        assert template_profile(row) == DESIGN_PROFILE
+        tpl_svc.choose_logo(db, row, logo["sha256"], True, True)
         db.commit()
         row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
-        assert row["design_state"] == "approved" and row["reviewed_by"] == reviewer and row["reviewed_at"]
-        assert approved_profile(row) == DESIGN_PROFILE
-        with pytest.raises(tpl_svc.TemplateDesignError):  # the conditional update finds no waiting row
-            tpl_svc.decide(db, {**row, "design_state": "needs_review"}, {"id": reviewer}, "reject", "pv", "late")
-        db.rollback()
+        assert template_profile(row)["logo"]["sha256"] == logo["sha256"]
+        assert tpl_svc.logo_visible(db, org, logo["sha256"]) and [l["id"] for l in tpl_svc.list_logos(db, org)] == [logo["id"]]
+        _, changed = tpl_svc.remove_logo(db, org, logo["id"])
+        db.commit()
+        row = dict(db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (tid,)).fetchone())
+        assert changed == 1 and "logo" not in json.loads(row["profile_json"]) and tpl_svc.list_logos(db, org) == []
+        template_profile(row)  # the stored hash follows the change
     finally:
+        db.rollback()
         db.close()
 
 

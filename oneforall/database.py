@@ -3961,6 +3961,21 @@ CREATE TABLE IF NOT EXISTS aria_doc_templates (
     created_at      TEXT DEFAULT (datetime('now'))
 );
 
+-- ARIA: an organization's logo library. Clean PNG files named by their SHA-256 live under the template folder;
+-- every member of the organization may pick one for a template (plans/2026-11-aria-template-build-ledger.md, D10).
+CREATE TABLE IF NOT EXISTS aria_logos (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id          INTEGER NOT NULL REFERENCES organizations(id),
+    sha256          TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    source          TEXT NOT NULL DEFAULT 'uploaded' CHECK(source IN ('uploaded','template')),
+    width_mm        INTEGER NOT NULL DEFAULT 40,
+    is_active       INTEGER NOT NULL DEFAULT 1,
+    created_by      INTEGER REFERENCES users(id),
+    created_at      TEXT DEFAULT (datetime('now')),
+    UNIQUE(org_id, sha256)
+);
+
 -- ── ARIA: Document Revisions (version chain) ──────────────────────────────
 CREATE TABLE IF NOT EXISTS aria_doc_revisions (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7045,8 +7060,8 @@ _COLUMN_MIGRATIONS = [
         ("aria_doc_templates", "is_active", "INTEGER NOT NULL DEFAULT 1"),
         ("aria_doc_templates", "file_sha256", "TEXT"),
         ("aria_doc_templates", "updated_at", "TEXT"),
-        # Design profile review (plans/2026-11-aria-template-build-ledger.md). design_state NULL is a template
-        # uploaded before design review existed; new drafts cannot use it until it is extracted and approved.
+        # Design profile (plans/2026-11-aria-template-build-ledger.md). design_state NULL is a template uploaded
+        # before designs were read; it is read the first time a document is built with it, then it is 'ready'.
         ("aria_doc_templates", "design_state", "TEXT"),
         ("aria_doc_templates", "profile_json", "TEXT"),
         ("aria_doc_templates", "profile_sha256", "TEXT"),
@@ -7054,12 +7069,6 @@ _COLUMN_MIGRATIONS = [
         ("aria_doc_templates", "extractor_version", "INTEGER"),
         ("aria_doc_templates", "preview_path", "TEXT"),
         ("aria_doc_templates", "preview_sha256", "TEXT"),
-        ("aria_doc_templates", "reviewed_by", "INTEGER REFERENCES users(id)"),
-        ("aria_doc_templates", "reviewed_at", "TEXT"),
-        ("aria_doc_templates", "review_note", "TEXT"),
-        ("aria_doc_templates", "logo_candidates_json", "TEXT"),
-        ("aria_doc_templates", "logo_confirmed_by", "INTEGER REFERENCES users(id)"),
-        ("aria_doc_templates", "logo_confirmed_at", "TEXT"),
         # PLAN-35: version-keyed evidence references (nullable; legacy evidence
         # keeps its existing path, a typed reference takes precedence when present)
         ("evidence_items", "aria_policy_version_id", "INTEGER REFERENCES aria_policy_versions(id)"),

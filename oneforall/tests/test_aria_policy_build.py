@@ -17,7 +17,7 @@ from docx import Document as DocxDocument
 from modules.aria import policy_workflow_service as svc
 from modules.aria import policy_storage as storage
 from modules.aria import policy_preview as preview
-from tests.aria_template_helpers import approve_template_designs
+from tests.aria_template_helpers import ready_template_designs
 
 
 def _org(db, org_id=1):
@@ -73,7 +73,7 @@ def template(test_db, tmp_path, monkeypatch, actor):
         (actor["org_id"],),
     )
     test_db.commit()
-    approve_template_designs(test_db)
+    ready_template_designs(test_db)
     row = test_db.execute("SELECT id FROM aria_doc_templates WHERE file_path='t1.docx'").fetchone()
     return row["id"]
 

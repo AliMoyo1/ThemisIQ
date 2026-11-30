@@ -1,4 +1,4 @@
-"""Test helper: give template rows an approved design profile, as a reviewed template has in production."""
+"""Test helper: give template rows a read design profile, as an uploaded template has in production."""
 from modules.aria.policy_template_profile import EXTRACTOR_VERSION, SCHEMA_VERSION, canonical, profile_sha256
 
 DESIGN_PROFILE = {
@@ -14,11 +14,11 @@ DESIGN_PROFILE = {
 }
 
 
-def approve_template_designs(db, profile=None) -> None:
-    """Mark every template without a design review as reviewed and approved with `profile`."""
+def ready_template_designs(db, profile=None) -> None:
+    """Give every template whose design was not read a ready design `profile`."""
     profile = profile or DESIGN_PROFILE
     db.execute(
-        "UPDATE aria_doc_templates SET design_state='approved', profile_json=%s, profile_sha256=%s, "
+        "UPDATE aria_doc_templates SET design_state='ready', profile_json=%s, profile_sha256=%s, "
         "profile_issues_json='[]', extractor_version=%s WHERE design_state IS NULL",
         (canonical(profile), profile_sha256(profile), EXTRACTOR_VERSION),
     )

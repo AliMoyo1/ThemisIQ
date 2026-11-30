@@ -2,8 +2,8 @@
 ARIA template design profiles (plans/2026-11-aria-template-build-ledger.md).
 
 The incident: a sample template whose cover said "ISO 42001" put that heading into a PCI DSS document, because the old
-merger kept the template's body. Now only the template's look is read (in the isolated worker), a reviewer who did not
-upload it approves the look against a preview, and documents are rendered fresh from the draft's own content.
+merger kept the template's body. Now only the template's look (and its logo) is read, in the isolated worker, and
+documents are rendered fresh from the draft's own content. Logos live in one library per organization.
 """
 import asyncio
 import io
@@ -198,9 +198,9 @@ def test_missing_governed_fields_block_and_are_never_invented():
     assert "Approver" not in document_text(document)
 
 
-# ── Build: approved design only, pinned in the build ─────────────────────────────────────────────────────────────
+# ── Build: the template's design only, pinned in the build ───────────────────────────────────────────────────────
 
-def test_build_uses_the_approved_design_and_pins_its_snapshot(test_db, actor, draft, template, mock_conversion):
+def test_build_uses_the_design_and_pins_its_snapshot(test_db, actor, draft, template, mock_conversion):
     profile = tp.extract_profile(_iso_sample())["profile"]
     test_db.execute("UPDATE aria_doc_templates SET profile_json=%s, profile_sha256=%s WHERE id=%s",
                     (tp.canonical(profile), tp.profile_sha256(profile), template))
@@ -214,16 +214,27 @@ def test_build_uses_the_approved_design_and_pins_its_snapshot(test_db, actor, dr
     assert result["template_sha256"].startswith(f"profile:{tp.profile_sha256(profile)}:renderer:")
 
 
-@pytest.mark.parametrize("state", [None, "needs_review", "rejected"])
-def test_build_refuses_a_design_that_is_not_approved(test_db, actor, draft, template, mock_conversion, state):
-    test_db.execute("UPDATE aria_doc_templates SET design_state=%s WHERE id=%s", (state, template))
+def test_an_old_template_is_read_on_its_first_build(test_db, actor, draft, template, mock_conversion, monkeypatch):
+    """No deploy step: a template uploaded before designs were read is read when someone first builds with it (D13)."""
+    import modules.aria.policy_intake as intake
+    import modules.aria.routes as aria_routes
+    monkeypatch.setattr(intake, "_requires_remote_worker", lambda: False)
+    (aria_routes.ARIA_TEMPLATE_DIR / "t1.docx").write_bytes(_sample_with_logo())
+    test_db.execute("UPDATE aria_doc_templates SET design_state=NULL, profile_json=NULL, profile_sha256=NULL "
+                    "WHERE id=%s", (template,))
     test_db.commit()
-    with pytest.raises(svc.InvalidTemplateError):
-        svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
-    assert mock_conversion["calls"] == 0
+    result = svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
+    row = test_db.execute("SELECT design_state, profile_json FROM aria_doc_templates WHERE id=%s",
+                          (template,)).fetchone()
+    assert row["design_state"] == "ready" and "42001" not in row["profile_json"]
+    logo = json.loads(row["profile_json"])["logo"]
+    assert logo["header"] and logo["cover"]
+    assert test_db.execute("SELECT COUNT(*) FROM aria_logos WHERE org_id=%s", (actor["org_id"],)).fetchone()[0] == 2
+    branded = DocxDocument(str(storage.resolve_stored_path(result["branded_path"])))
+    assert "42001" not in document_text(branded)
 
 
-def test_build_refuses_a_design_changed_after_approval(test_db, actor, draft, template, mock_conversion):
+def test_build_refuses_a_damaged_design(test_db, actor, draft, template, mock_conversion):
     row = test_db.execute("SELECT profile_json FROM aria_doc_templates WHERE id=%s", (template,)).fetchone()
     changed = json.loads(row["profile_json"])
     changed["roles"]["body"]["size_half_points"] = 40
@@ -231,62 +242,41 @@ def test_build_refuses_a_design_changed_after_approval(test_db, actor, draft, te
     test_db.commit()
     with pytest.raises(svc.InvalidTemplateError) as exc:
         svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
-    assert "changed after approval" in exc.value.message
+    assert "damaged" in exc.value.message
+    assert mock_conversion["calls"] == 0
 
 
-# ── Review ───────────────────────────────────────────────────────────────────────────────────────────────────────
+# ── No approval chain (rework 2026-11-30) ────────────────────────────────────────────────────────────────────────
 
-def _waiting(test_db, created_by=1):
+def test_there_is_no_template_approval():
+    from core import rbac
+    assert "aria.template.approve" not in rbac.CAPABILITIES
+    assert not hasattr(tpl_svc, "decide")
+
+
+def _ready(test_db, org_id=1, name="W"):
     profile = tp.extract_profile(_iso_sample())["profile"]
-    cols = tpl_svc.design_columns(profile, [])
+    cols = tpl_svc.design_columns(test_db, None, None, {"id": 1}, name, profile, [], [])
     test_db.execute(
         "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, profile_json, "
-        "profile_sha256, profile_issues_json, preview_sha256, logo_confirmed_at) "
-        "VALUES ('W','w.docx','w.docx',1,%s,%s,%s,%s,%s,'abc','2026-11-29')",
-        (created_by, cols["design_state"], cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"]),
+        "profile_sha256, profile_issues_json, preview_path, preview_sha256) "
+        "VALUES (%s,'w.docx','w.docx',%s,1,%s,%s,%s,%s,'previews/old.pdf','old')",
+        (name, org_id, cols["design_state"], cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"]),
     )
     test_db.commit()
-    return dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE name='W'").fetchone())
-
-
-def test_the_uploader_cannot_approve_their_own_design(test_db, actor):
-    row = _waiting(test_db, created_by=actor["id"])
-    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.decide(test_db, row, actor, "approve", "abc", "")
-    assert exc.value.status == 403
-
-
-def test_a_decision_must_name_the_current_preview_and_a_rejection_needs_a_reason(test_db, actor):
-    test_db.execute("INSERT INTO users (id, username, email, full_name, password_hash, org_id) "
-                    "VALUES (2,'rev','rev@x.test','Reviewer','x',1)")
-    test_db.commit()
-    reviewer = {**actor, "id": 2}
-    row = _waiting(test_db, created_by=actor["id"])
-    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.decide(test_db, row, reviewer, "approve", "stale", "")
-    assert exc.value.status == 409
-    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.decide(test_db, row, reviewer, "reject", "abc", " ")
-    assert exc.value.status == 400
-    tpl_svc.decide(test_db, row, reviewer, "approve", "abc", "")
-    test_db.commit()
-    stored = test_db.execute("SELECT design_state, reviewed_by FROM aria_doc_templates WHERE id=%s",
-                             (row["id"],)).fetchone()
-    assert (stored["design_state"], stored["reviewed_by"]) == ("approved", 2)
-    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.decide(test_db, row | {"design_state": "approved"}, reviewer, "reject", "abc", "late")
-    assert exc.value.status == 409
+    return dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE name=%s", (name,)).fetchone())
 
 
 def test_design_payload_shows_no_paths_or_sample_text(test_db, actor):
-    payload = tpl_svc.design_payload(_waiting(test_db, created_by=actor["id"]))
+    payload = tpl_svc.design_payload(_ready(test_db))
     dumped = json.dumps(payload)
     assert "w.docx" not in dumped and "42001" not in dumped and "file_path" not in payload
+    assert payload["design_state"] == "ready" and payload["has_preview"] is True
 
 
 # ── Upload route, end to end through the local isolated worker ───────────────────────────────────────────────────
 
-def test_upload_reads_the_design_in_the_worker_and_waits_for_review(test_db, tmp_path, monkeypatch, actor):
+def _upload(actor, payload, name, tmp_path, monkeypatch):
     import modules.aria.policy_intake as intake
     import modules.aria.routes as aria_routes
     from starlette.datastructures import UploadFile
@@ -295,39 +285,41 @@ def test_upload_reads_the_design_in_the_worker_and_waits_for_review(test_db, tmp
     request = types.SimpleNamespace(state=types.SimpleNamespace(user={**actor, "username": "a"}),
                                     url=types.SimpleNamespace(path="/aria/api/templates"))
     route = getattr(aria_routes.api_templates_upload, "__wrapped__", aria_routes.api_templates_upload)
-    response = asyncio.run(route(request, file=UploadFile(file=io.BytesIO(_iso_sample()), filename="iso.docx"),
-                                 name="ISO look", description="", doc_type="Policy", is_default="0"))
+    return asyncio.run(route(request, file=UploadFile(file=io.BytesIO(payload), filename=f"{name}.docx"),
+                             name=name, description="", doc_type="Policy", is_default="0"))
+
+
+def test_upload_makes_the_template_ready_and_files_its_logo_in_the_library(test_db, tmp_path, monkeypatch, actor):
+    response = _upload(actor, _sample_with_logo(), "ISO look", tmp_path, monkeypatch)
     assert response.status_code == 201, response.body
+    assert json.loads(response.body)["design_state"] == "ready"
     row = test_db.execute("SELECT * FROM aria_doc_templates WHERE name='ISO look'").fetchone()
-    assert row["design_state"] == "needs_review" and row["file_sha256"]
-    assert "42001" not in row["profile_json"]
+    assert row["design_state"] == "ready" and row["file_sha256"] and "42001" not in row["profile_json"]
+    logos = tpl_svc.list_logos(test_db, actor["org_id"])
+    assert [l["source"] for l in logos] == ["template", "template"]
+    chosen = json.loads(row["profile_json"])["logo"]
+    header_logo = tp.extract_profile(_sample_with_logo())["logos"][0]["sha256"]
+    assert chosen == {"sha256": header_logo, "width_mm": 40, "header": True, "cover": True}
 
 
 def test_upload_of_a_linked_template_is_refused_and_leaves_nothing_behind(test_db, tmp_path, monkeypatch, actor):
-    import modules.aria.policy_intake as intake
-    import modules.aria.routes as aria_routes
-    from starlette.datastructures import UploadFile
-    monkeypatch.setattr(intake, "_requires_remote_worker", lambda: False)
-    monkeypatch.setattr(aria_routes, "ARIA_TEMPLATE_DIR", tmp_path)
     rels = ('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
             'relationships"><Relationship Id="r1" Type="x/image" Target="http://tracker.example/p.png" '
             'TargetMode="External"/></Relationships>')
     payload = _rewrite(_iso_sample(), {"word/_rels/document.xml.rels": rels})
-    request = types.SimpleNamespace(state=types.SimpleNamespace(user={**actor, "username": "a"}),
-                                    url=types.SimpleNamespace(path="/aria/api/templates"))
-    route = getattr(aria_routes.api_templates_upload, "__wrapped__", aria_routes.api_templates_upload)
-    response = asyncio.run(route(request, file=UploadFile(file=io.BytesIO(payload), filename="l.docx"),
-                                 name="Linked", description="", doc_type="Policy", is_default="0"))
+    response = _upload(actor, payload, "Linked", tmp_path, monkeypatch)
     assert response.status_code == 422
     assert "outside the file" in json.loads(response.body)["error"]
     assert not list(tmp_path.glob("*.docx"))
     assert test_db.execute("SELECT COUNT(*) FROM aria_doc_templates WHERE name='Linked'").fetchone()[0] == 0
 
 
-def test_template_approval_is_its_own_capability():
-    from core import rbac
-    assert "aria.template.approve" in rbac.CAPABILITIES
-    assert rbac.POLICY_AUTHOR not in rbac.CAPABILITIES["aria.template.approve"]
+def test_a_shared_template_carries_no_logo_and_adds_none_to_any_library(test_db, tmp_path, actor):
+    sample = tp.extract_profile(_sample_with_logo())
+    cols = tpl_svc.design_columns(test_db, tmp_path, None, actor, "Shared", sample["profile"], [],
+                                  tp.validate_logos(sample["logos"]))
+    assert "logo" not in json.loads(cols["profile_json"])
+    assert test_db.execute("SELECT COUNT(*) FROM aria_logos").fetchone()[0] == 0
 
 
 # ── Logos ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -376,46 +368,105 @@ def test_a_vector_logo_is_reported_so_a_person_can_upload_one():
     assert {"code": "LOGO_UNSUPPORTED", "count": 2} in result["issues"]
 
 
-def _waiting_with_logo(test_db, actor, tmp_path):
-    sample = tp.extract_profile(_sample_with_logo())
-    candidates = tpl_svc.store_logos(tmp_path, tp.validate_logos(sample["logos"]))
-    cols = tpl_svc.design_columns(sample["profile"], [], candidates)
-    test_db.execute(
-        "INSERT INTO aria_doc_templates (name, file_path, file_name, org_id, created_by, design_state, profile_json, "
-        "profile_sha256, profile_issues_json, logo_candidates_json, preview_sha256) "
-        "VALUES ('L','l.docx','l.docx',1,%s,%s,%s,%s,%s,%s,'old-preview')",
-        (actor["id"], cols["design_state"], cols["profile_json"], cols["profile_sha256"], cols["profile_issues_json"],
-         cols["logo_candidates_json"]),
-    )
-    test_db.commit()
-    return dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE name='L'").fetchone()), candidates
-
-
-def test_choosing_a_logo_needs_confirmation_puts_it_in_the_design_and_clears_the_preview(test_db, actor, tmp_path):
-    row, candidates = _waiting_with_logo(test_db, actor, tmp_path)
-    header_logo = candidates[0]["sha256"]
-    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.choose_logo(test_db, row, actor, header_logo, True, True, confirmed=False)
+def test_an_uploaded_logo_is_re_encoded_and_anything_else_refused(test_db, tmp_path, actor):
+    from PIL import Image
+    jpeg = io.BytesIO()
+    Image.new("RGB", (300, 100), (10, 20, 30)).save(jpeg, format="JPEG")
+    logo = tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, tp.normalize_logo(jpeg.getvalue()), "Main")
+    assert logo["source"] == "uploaded" and logo["name"] == "Main"
+    assert tpl_svc.load_logo(tmp_path, logo["sha256"]).startswith(b"\x89PNG")
+    for bad in (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"MZ\x90\x00", b""):
+        with pytest.raises(tpl_svc.TemplateDesignError):
+            tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, tp.normalize_logo(bad), "Bad")
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:  # a person of no organization has no library
+        tpl_svc.add_logo(test_db, tmp_path, None, actor, tp.normalize_logo(jpeg.getvalue()), "Main")
     assert exc.value.status == 400
+
+
+def test_the_library_has_a_size_limit(test_db, tmp_path, actor, monkeypatch):
+    monkeypatch.setattr(tpl_svc, "MAX_LIBRARY_LOGOS", 1)
+    tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png(), "One")
     with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.choose_logo(test_db, row, actor, "f" * 64, True, True, confirmed=True)
+        tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png((1, 2, 3, 255)), "Two")
+    assert exc.value.status == 409
+
+
+def test_a_logo_is_visible_only_to_its_organization(test_db, tmp_path, actor):
+    test_db.execute("INSERT INTO organizations (id, name, slug) VALUES (2,'org2','org2')")
+    logo = tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png(), "Main")
+    assert tpl_svc.logo_visible(test_db, actor["org_id"], logo["sha256"])
+    assert not tpl_svc.logo_visible(test_db, 2, logo["sha256"])
+    assert not tpl_svc.logo_visible(test_db, None, logo["sha256"])
+    assert tpl_svc.list_logos(test_db, 2) == []
+
+
+def test_choosing_a_logo_takes_one_of_the_organizations_logos_and_clears_the_preview(test_db, tmp_path, actor):
+    test_db.execute("INSERT INTO organizations (id, name, slug) VALUES (2,'org2','org2')")
+    ours = tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png(), "Ours")
+    theirs = tpl_svc.add_logo(test_db, tmp_path, 2, actor, _png((1, 2, 3, 255)), "Theirs")
+    row = _ready(test_db)
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
+        tpl_svc.choose_logo(test_db, row, theirs["sha256"], True, True)
     assert exc.value.status == 404
-    profile = tpl_svc.choose_logo(test_db, row, actor, header_logo, True, False, confirmed=True)
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:
+        tpl_svc.choose_logo(test_db, row, ours["sha256"], False, False)
+    assert exc.value.status == 400
+    profile = tpl_svc.choose_logo(test_db, row, ours["sha256"], True, False)
     test_db.commit()
     stored = dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (row["id"],)).fetchone())
-    assert profile["logo"] == {"sha256": header_logo, "width_mm": 40, "header": True, "cover": False}
+    assert profile["logo"] == {"sha256": ours["sha256"], "width_mm": 40, "header": True, "cover": False}
     assert stored["profile_sha256"] == tp.profile_sha256(profile) != row["profile_sha256"]
-    assert stored["preview_sha256"] is None and stored["logo_confirmed_by"] == actor["id"]
+    assert stored["preview_sha256"] is None and stored["preview_path"] is None
+    with pytest.raises(tpl_svc.TemplateDesignError) as exc:  # the row changed meanwhile
+        tpl_svc.choose_logo(test_db, row, None, False, False)
+    assert exc.value.status == 409
 
 
-def test_approval_waits_for_a_logo_decision(test_db, actor, tmp_path):
-    row, _ = _waiting_with_logo(test_db, actor, tmp_path)
+def test_a_shared_template_cannot_take_an_organizations_logo(test_db, tmp_path, actor):
+    ours = tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png(), "Ours")
+    row = _ready(test_db, org_id=None, name="Shared")
     with pytest.raises(tpl_svc.TemplateDesignError) as exc:
-        tpl_svc.decide(test_db, row, {**actor, "id": 99}, "approve", "old-preview", "")
-    assert exc.value.status == 409 and "logo" in exc.value.message
+        tpl_svc.choose_logo(test_db, row, ours["sha256"], True, True)
+    assert exc.value.status == 409
 
 
-def test_rendered_document_carries_the_approved_logo_in_header_and_cover_and_refuses_another_picture():
+def test_removing_a_logo_takes_it_off_the_templates_that_use_it(test_db, tmp_path, actor):
+    ours = tpl_svc.add_logo(test_db, tmp_path, actor["org_id"], actor, _png(), "Ours")
+    row = _ready(test_db)
+    tpl_svc.choose_logo(test_db, row, ours["sha256"], True, True)
+    test_db.commit()
+    with pytest.raises(tpl_svc.TemplateDesignError):  # another organization cannot remove it
+        tpl_svc.remove_logo(test_db, 2, ours["id"])
+    _, changed = tpl_svc.remove_logo(test_db, actor["org_id"], ours["id"])
+    test_db.commit()
+    stored = dict(test_db.execute("SELECT * FROM aria_doc_templates WHERE id=%s", (row["id"],)).fetchone())
+    assert changed == 1 and "logo" not in json.loads(stored["profile_json"])
+    assert stored["profile_sha256"] == tp.profile_sha256(json.loads(stored["profile_json"]))
+    assert tpl_svc.list_logos(test_db, actor["org_id"]) == []
+    assert tpl_svc.load_logo(tmp_path, ours["sha256"])  # the file stays for documents already built
+
+
+def test_logo_routes_serve_the_picture_to_its_organization_only(test_db, tmp_path, monkeypatch, actor):
+    import modules.aria.routes as aria_routes
+    from fastapi import HTTPException
+    from starlette.datastructures import UploadFile
+    monkeypatch.setattr(aria_routes, "ARIA_TEMPLATE_DIR", tmp_path)
+    unwrap = lambda f: getattr(f, "__wrapped__", f)
+    req = lambda user: types.SimpleNamespace(state=types.SimpleNamespace(user={**user, "username": "a"}),
+                                             url=types.SimpleNamespace(path="/aria/api/logos"))
+    response = asyncio.run(unwrap(aria_routes.api_logos_upload)(
+        req(actor), file=UploadFile(file=io.BytesIO(_png()), filename="brand.png"), name=""))
+    assert response.status_code == 201, response.body
+    logo = json.loads(response.body)["logo"]
+    assert logo["name"] == "brand"
+    image = asyncio.run(unwrap(aria_routes.api_logo_image)(req(actor), logo["sha256"]))
+    assert image.status_code == 200 and image.body.startswith(b"\x89PNG")
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(unwrap(aria_routes.api_logo_image)(req({**actor, "org_id": 2}), logo["sha256"]))
+    assert exc.value.status_code == 404
+
+
+def test_rendered_document_carries_the_logo_in_header_and_cover_and_refuses_another_picture():
     import hashlib
     logo = _png()
     profile = {**tp.extract_profile(_iso_sample())["profile"],
@@ -460,19 +511,6 @@ def test_build_refuses_when_the_logo_file_was_altered(test_db, actor, draft, tem
         svc.build_draft(test_db, actor, draft["id"], template, draft["lock_version"])
     assert "logo" in exc.value.message
     assert mock_conversion["calls"] == 0
-
-
-def test_an_uploaded_logo_is_re_encoded_and_anything_else_refused(tmp_path):
-    from PIL import Image
-    jpeg = io.BytesIO()
-    Image.new("RGB", (300, 100), (10, 20, 30)).save(jpeg, format="JPEG")
-    template = {"design_state": "needs_review", "logo_candidates_json": "[]"}
-    candidates, meta = tpl_svc.add_uploaded_logo(tmp_path, template, jpeg.getvalue())
-    assert meta["placement"] == "uploaded" and candidates == [meta]
-    assert tpl_svc.load_logo(tmp_path, meta["sha256"]).startswith(b"\x89PNG")
-    for bad in (b"<svg xmlns='http://www.w3.org/2000/svg'/>", b"MZ\x90\x00", b""):
-        with pytest.raises(tpl_svc.TemplateDesignError):
-            tpl_svc.add_uploaded_logo(tmp_path, template, bad)
 
 
 def test_logo_files_are_reached_only_by_a_well_formed_fingerprint(tmp_path):

@@ -1,5 +1,5 @@
 {
-  "route_count": 1320,
+  "route_count": 1321,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -4698,6 +4698,114 @@
       "notes": ""
     },
     {
+      "path": "/aria/api/logos",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "module.aria.access"
+      ],
+      "roles_by_capability": {
+        "module.aria.access": [
+          "audit_lead",
+          "compliance_manager",
+          "control_owner",
+          "dpo",
+          "employee",
+          "external_auditor",
+          "grc_officer",
+          "policy_approver",
+          "policy_author",
+          "risk_owner",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [
+        "aria"
+      ],
+      "name": "api_logos_list",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/aria/api/logos",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "aria.policy.create"
+      ],
+      "roles_by_capability": {
+        "aria.policy.create": [
+          "compliance_manager",
+          "policy_author",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_logos_upload",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/aria/api/logos/{logo_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "aria.policy.create"
+      ],
+      "roles_by_capability": {
+        "aria.policy.create": [
+          "compliance_manager",
+          "policy_author",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_logos_remove",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/aria/api/logos/{sha256}.png",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.aria.routes",
+      "gate": "capability",
+      "capabilities": [
+        "module.aria.access"
+      ],
+      "roles_by_capability": {
+        "module.aria.access": [
+          "audit_lead",
+          "compliance_manager",
+          "control_owner",
+          "dpo",
+          "employee",
+          "external_auditor",
+          "grc_officer",
+          "policy_approver",
+          "policy_author",
+          "risk_owner",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [
+        "aria"
+      ],
+      "name": "api_logo_image",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/aria/api/stats",
       "methods": [
         "GET"
@@ -4898,83 +5006,17 @@
       "module": "modules.aria.routes",
       "gate": "capability",
       "capabilities": [
-        "aria.policy.create",
-        "aria.template.approve"
+        "aria.policy.create"
       ],
       "roles_by_capability": {
         "aria.policy.create": [
           "compliance_manager",
           "policy_author",
-          "super_admin"
-        ],
-        "aria.template.approve": [
-          "compliance_manager",
-          "policy_approver",
           "super_admin"
         ]
       },
       "license_modules_required": [],
       "name": "api_template_choose_logo",
-      "maturity": "",
-      "notes": ""
-    },
-    {
-      "path": "/aria/api/templates/{tid}/logo-upload",
-      "methods": [
-        "POST"
-      ],
-      "module": "modules.aria.routes",
-      "gate": "capability",
-      "capabilities": [
-        "aria.policy.create",
-        "aria.template.approve"
-      ],
-      "roles_by_capability": {
-        "aria.policy.create": [
-          "compliance_manager",
-          "policy_author",
-          "super_admin"
-        ],
-        "aria.template.approve": [
-          "compliance_manager",
-          "policy_approver",
-          "super_admin"
-        ]
-      },
-      "license_modules_required": [],
-      "name": "api_template_upload_logo",
-      "maturity": "",
-      "notes": ""
-    },
-    {
-      "path": "/aria/api/templates/{tid}/logos/{sha256}.png",
-      "methods": [
-        "GET"
-      ],
-      "module": "modules.aria.routes",
-      "gate": "capability",
-      "capabilities": [
-        "module.aria.access"
-      ],
-      "roles_by_capability": {
-        "module.aria.access": [
-          "audit_lead",
-          "compliance_manager",
-          "control_owner",
-          "dpo",
-          "employee",
-          "external_auditor",
-          "grc_officer",
-          "policy_approver",
-          "policy_author",
-          "risk_owner",
-          "super_admin"
-        ]
-      },
-      "license_modules_required": [
-        "aria"
-      ],
-      "name": "api_template_logo",
       "maturity": "",
       "notes": ""
     },
@@ -4986,18 +5028,12 @@
       "module": "modules.aria.routes",
       "gate": "capability",
       "capabilities": [
-        "aria.policy.create",
-        "aria.template.approve"
+        "aria.policy.create"
       ],
       "roles_by_capability": {
         "aria.policy.create": [
           "compliance_manager",
           "policy_author",
-          "super_admin"
-        ],
-        "aria.template.approve": [
-          "compliance_manager",
-          "policy_approver",
           "super_admin"
         ]
       },
@@ -5035,28 +5071,6 @@
         "aria"
       ],
       "name": "api_template_preview_pdf",
-      "maturity": "",
-      "notes": ""
-    },
-    {
-      "path": "/aria/api/templates/{tid}/review",
-      "methods": [
-        "POST"
-      ],
-      "module": "modules.aria.routes",
-      "gate": "capability",
-      "capabilities": [
-        "aria.template.approve"
-      ],
-      "roles_by_capability": {
-        "aria.template.approve": [
-          "compliance_manager",
-          "policy_approver",
-          "super_admin"
-        ]
-      },
-      "license_modules_required": [],
-      "name": "api_template_review",
       "maturity": "",
       "notes": ""
     },

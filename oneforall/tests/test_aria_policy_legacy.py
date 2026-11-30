@@ -40,7 +40,7 @@ import core.middleware as middleware
 import modules.aria.routes as routes
 from database import insert_returning_id
 from modules.aria import ask_service
-from tests.aria_template_helpers import approve_template_designs
+from tests.aria_template_helpers import ready_template_designs
 
 
 def _run(coro):
@@ -141,7 +141,7 @@ def _make_template(db, name="Tpl", org_id=1, is_active=1):
         (name, f"{name}.docx", f"{name}.docx", org_id, is_active),
     )
     db.commit()
-    approve_template_designs(db)
+    ready_template_designs(db)
     return tid
 
 
