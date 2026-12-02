@@ -5370,12 +5370,17 @@
       "module": "modules.aria.routes",
       "gate": "capability",
       "capabilities": [
-        "aria.policy.edit_own"
+        "aria.policy.edit_own",
+        "aria.policy.edit_any"
       ],
       "roles_by_capability": {
         "aria.policy.edit_own": [
           "compliance_manager",
           "policy_author",
+          "super_admin"
+        ],
+        "aria.policy.edit_any": [
+          "compliance_manager",
           "super_admin"
         ]
       },
