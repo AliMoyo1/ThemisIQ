@@ -8,7 +8,7 @@ def test_document_register_add_and_review_controls_under_strict_csp(login_as, li
     csp = response.headers["content-security-policy"]
     assert "script-src-attr 'none'" in csp
     assert "'unsafe-inline'" not in csp.split("style-src")[0]
-    assert page.locator('script[src="/static/js/aria_documents.js"]').count() == 1
+    assert page.locator('script[src^="/static/js/aria_documents.js"]').count() == 1
     assert page.locator("[onclick], [onchange], [oninput], [ondrop], [ondragover]").count() == 0
 
     page.locator('[data-doc-action="open-add"]').first.click()

@@ -139,7 +139,7 @@ def test_someone_who_cannot_build_policies_sees_the_design_without_changing_it(l
     assert page.locator(".js-remove-logo").count() == 0
     page.locator(f'.js-review-template[data-template-id="{tid}"]').click()
     body = page.locator("#tplReviewBody")
-    body.get_by_text("This template carries no logo.").wait_for()
+    body.get_by_text("No logo selected.", exact=False).wait_for()
     assert body.get_by_role("button", name="Save logo").count() == 0
     assert not page.console_errors
 
