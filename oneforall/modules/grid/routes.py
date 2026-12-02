@@ -26,6 +26,7 @@ from core.sanitize import sanitize_str as _s
 from core.shell_context import shell_ctx
 from modules.grid import data_service as ds
 from modules.grid import ai_service as ai
+from modules.grid import team as _team
 from modules.governance.data_service import bu_scope_ids
 from core.events import (
     emit, GRID_AUDIT_COMPLETED, GRID_FINDING_CREATED, GRID_NC_RAISED,
@@ -118,7 +119,8 @@ def _parse_audit_id(raw_audit_id) -> int:
     return _parse_positive_id(raw_audit_id, "audit_id")
 
 def _audit_in_scope_or_404(request: Request, audit_id: int) -> None:
-    """Hide missing and out-of-scope audits behind the same response."""
+    """Hide missing and out-of-scope audits behind the same response. An external auditor reads only the audits they
+    are on the team of (owner decision D2)."""
     db = get_db()
     try:
         audit = db.execute(
@@ -131,20 +133,23 @@ def _audit_in_scope_or_404(request: Request, audit_id: int) -> None:
         scope is not None
         and audit["business_unit_id"] is not None
         and audit["business_unit_id"] not in scope
-    ):
+    ) or not _team.may_read(request.state.user, audit_id):
         raise HTTPException(404, "Audit not found")
 
 
-def _nc_in_scope_or_404(request: Request, nc_id: int) -> None:
-    if ds.get_nc(nc_id, bu_scope=bu_scope_ids(request.state.user)) is None:
+def _nc_in_scope_or_404(request: Request, nc_id: int) -> dict:
+    nc = ds.get_nc(nc_id, bu_scope=bu_scope_ids(request.state.user))
+    if nc is None or not _team.may_read(request.state.user, nc.get("audit_id")):
         raise HTTPException(404, "Non-conformance not found")
+    return nc
 
 
-def _control_in_scope_or_404(request: Request, control_id: int) -> None:
+def _control_in_scope_or_404(request: Request, control_id: int) -> dict:
+    """The control's audit and assignee, once the caller may read it."""
     db = get_db()
     try:
         row = db.execute(
-            "SELECT a.business_unit_id FROM grid_controls c "
+            "SELECT c.audit_id, c.assignee_id, a.business_unit_id FROM grid_controls c "
             "JOIN grid_audits a ON a.id=c.audit_id WHERE c.id=%s",
             (control_id,),
         ).fetchone()
@@ -154,8 +159,55 @@ def _control_in_scope_or_404(request: Request, control_id: int) -> None:
     if row is None or (
         scope is not None and row["business_unit_id"] is not None
         and row["business_unit_id"] not in scope
-    ):
+    ) or not _team.may_read(request.state.user, row["audit_id"]):
         raise HTTPException(404, "Control not found")
+    return {"audit_id": row["audit_id"], "assignee_id": row["assignee_id"]}
+
+
+def _work_or_403(request: Request, audit_id, *, assignee_id=None) -> None:
+    """Changing an audit's work: a unit-wide Audit Lead, a lead or auditor on the audit's team, or (where the caller
+    passes it) the person the control is assigned to."""
+    if not _team.may_work_on(request.state.user, audit_id, assignee_id=assignee_id):
+        raise HTTPException(403, "Only the audit team can do this. Ask the Audit Lead to add you to the audit's team.")
+
+
+def _only_visible(request: Request, rows: list, key: str = "audit_id") -> list:
+    """Drop the rows of audits an external auditor is not on the team of."""
+    visible = _team.visible_audit_ids(request.state.user)
+    return rows if visible is None else [r for r in rows if r.get(key) in visible]
+
+
+def _review_decision_or_422(raw_status, raw_reason) -> tuple[str, str | None]:
+    """An evidence review is Approved or Rejected, nothing else; a rejection says why (shown to the uploader)."""
+    status = {"approved": "Approved", "rejected": "Rejected"}.get(str(raw_status or "").strip().lower())
+    if status is None:
+        raise HTTPException(422, "Choose Approved or Rejected")
+    if raw_reason is not None and not isinstance(raw_reason, str):
+        raise HTTPException(422, "Send the reason as text")
+    reason = (raw_reason or "").strip() or None
+    if reason and len(reason) > 1000:
+        raise HTTPException(422, "Keep the reason under 1,000 characters")
+    if status == "Rejected" and not reason:
+        raise HTTPException(422, "Say why the file is rejected, so the person who uploaded it can fix it")
+    return status, reason
+
+
+def _org_person_or_422(request: Request, raw, field: str, role: str | None = None) -> int:
+    """An active person of the caller's own organization (holding `role` when given)."""
+    person_id = _parse_positive_id(raw, field)
+    sql = "SELECT 1 FROM users u WHERE u.id=%s AND u.org_id=%s AND u.is_active=1 AND u.deleted_at IS NULL"
+    params = [person_id, request.state.user.get("org_id")]
+    if role:
+        sql += " AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id=u.id AND r.role_key=%s)"
+        params.append(role)
+    db = get_db()
+    try:
+        found = db.execute(sql, params).fetchone()
+    finally:
+        db.close()
+    if not found:
+        raise HTTPException(422, f"Choose an active person of your organization for {field}")
+    return person_id
 
 def _control_in_audit_or_404(control_id: int, audit_id: int | None) -> None:
     """A scoped control must also belong to the record's owning audit."""
@@ -188,7 +240,7 @@ def _evidence_file_control_in_scope_or_404(request: Request, evidence_id: int) -
     return control_id
 
 
-def _evidence_item_in_scope_or_404(request: Request, item_id: int) -> None:
+def _evidence_item_in_scope_or_404(request: Request, item_id: int) -> dict:
     db = get_db()
     try:
         row = db.execute(
@@ -198,7 +250,7 @@ def _evidence_item_in_scope_or_404(request: Request, item_id: int) -> None:
         db.close()
     if row is None:
         raise HTTPException(404, "Evidence item not found")
-    _control_in_scope_or_404(request, row["control_id"])
+    return _control_in_scope_or_404(request, row["control_id"])
 
 
 def _remote_session_in_scope_or_404(request: Request, sid: int) -> "int | None":
@@ -243,7 +295,7 @@ def _timeline_in_scope_or_404(request: Request, tid: int) -> None:
     _audit_in_scope_or_404(request, row["audit_id"])
 
 
-def _approval_in_scope_or_404(request: Request, approval_id: int) -> None:
+def _approval_in_scope_or_404(request: Request, approval_id: int) -> int:
     db = get_db()
     try:
         row = db.execute(
@@ -254,6 +306,7 @@ def _approval_in_scope_or_404(request: Request, approval_id: int) -> None:
     if row is None:
         raise HTTPException(404, "Approval not found")
     _evidence_file_control_in_scope_or_404(request, row["evidence_id"])
+    return row["evidence_id"]
 
 
 def _mapping_in_scope_or_404(request: Request, mapping_id: int) -> None:
@@ -277,6 +330,8 @@ def _report_in_scope_or_404(request: Request, rid: int) -> dict:
         raise HTTPException(404, "Report not found")
     if rpt.get("audit_id") is not None:
         _audit_in_scope_or_404(request, rpt["audit_id"])
+    elif _team.visible_audit_ids(request.state.user) is not None:
+        raise HTTPException(404, "Report not found")
     return rpt
 
 
@@ -424,7 +479,7 @@ async def api_frameworks_delete(request: Request, fid: int):
 @router.get("/api/audits")
 @require_capability("module.grid.access")
 async def api_audits_list(request: Request):
-    return JSONResponse(ds.list_audits(bu_scope=bu_scope_ids(request.state.user)))
+    return JSONResponse(_only_visible(request, ds.list_audits(bu_scope=bu_scope_ids(request.state.user)), "id"))
 
 
 @router.get("/api/audits/{aid}")
@@ -436,6 +491,8 @@ async def api_audits_detail(request: Request, aid: int):
     scope = bu_scope_ids(request.state.user)
     if scope is not None and audit.get("business_unit_id") is not None and audit["business_unit_id"] not in scope:
         raise HTTPException(404, "Audit not found")
+    if not _team.may_read(request.state.user, aid):
+        raise HTTPException(404, "Audit not found")
     return JSONResponse(audit)
 
 
@@ -443,7 +500,10 @@ async def api_audits_detail(request: Request, aid: int):
 @require_capability("grid.audit.create")
 async def api_audits_create(request: Request):
     body = await _json_body(request)
-    body.setdefault("lead_id", _uid(request))
+    # The lead joins the audit's team; it is the creator unless another Audit Lead of the organization is named.
+    raw_lead = body.get("lead_id")
+    body["lead_id"] = (_uid(request) if raw_lead in (None, "") or str(raw_lead) == str(_uid(request))
+                       else _org_person_or_422(request, raw_lead, "lead_id", "audit_lead"))
     scope = bu_scope_ids(request.state.user)
     business_unit_id = request.state.user.get("business_unit_id")
     if scope is not None and business_unit_id not in scope:
@@ -459,6 +519,10 @@ async def api_audits_create(request: Request):
 async def api_audits_update(request: Request, aid: int):
     _audit_in_scope_or_404(request, aid)
     body = await _json_body(request)
+    if body.get("lead_id") not in (None, ""):
+        body["lead_id"] = _org_person_or_422(request, body["lead_id"], "lead_id", "audit_lead")
+    else:
+        body.pop("lead_id", None)
     _check_locked(ds.update_audit, aid, body)
     ds.log_activity(_uid(request), "update_audit", "grid_audits", aid)
 
@@ -584,10 +648,12 @@ async def api_controls_list(request: Request):
         risk_level=risk,
         bu_scope=bu_scope_ids(request.state.user),
     )
+    team_only = _team.visible_audit_ids(request.state.user) is not None
+    controls = _only_visible(request, controls)
 
     # When no audit-specific controls exist (no audits created yet),
     # show framework controls from the unified table so the page isn't empty
-    if not controls and not audit_id:
+    if not controls and not audit_id and not team_only:
         db = get_db()
         try:
             rows = db.execute(
@@ -703,7 +769,11 @@ async def api_controls_bulk_create(request: Request):
 @require_capability("grid.control.update_own")
 async def api_controls_update(request: Request, cid: int):
     body = await _json_body(request)
-    _control_in_scope_or_404(request, cid)
+    ctrl = _control_in_scope_or_404(request, cid)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
+    if not _team.works_unit_wide(request.state.user):
+        # Fieldwork moves the status and adds notes; naming, assigning and dating a control stay with the lead.
+        body = {k: body[k] for k in ("status", "notes") if k in body}
     _check_locked(ds.update_control, cid, body)
     ds.log_activity(_uid(request), "update_control", "grid_controls", cid)
     return JSONResponse({"ok": True})
@@ -785,7 +855,8 @@ async def api_evidence_upload(request: Request, control_id: int,
                               evidence_item_id: int = Form(None),
                               notes: str = Form(None),
                               expires_at: str = Form(None)):
-    _control_in_scope_or_404(request, control_id)
+    ctrl = _control_in_scope_or_404(request, control_id)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     notes = _s(notes)
     content = await file.read(MAX_FILE_SIZE + 1)
     try:
@@ -818,12 +889,17 @@ async def api_evidence_file_detail(request: Request, eid: int):
 @router.put("/api/evidence/file/{eid}/approve")
 @require_capability("grid.evidence.approve")
 async def api_evidence_approve(request: Request, eid: int):
+    """Approve or reject one file. Only Approved or Rejected; never the uploader; a rejection says why."""
     body = await _json_body(request)
-    status = body.get("status", "approved")
-    _evidence_file_control_in_scope_or_404(request, eid)
-    ds.approve_evidence(eid, status, _uid(request))
+    ctrl = _control_in_scope_or_404(request, _evidence_file_control_in_scope_or_404(request, eid))
+    _work_or_403(request, ctrl["audit_id"])
+    status, reason = _review_decision_or_422(body.get("status"), body.get("comment"))
+    try:
+        _check_locked(ds.review_evidence, eid, status, _uid(request), reason)
+    except ds.ReviewRefused as exc:
+        raise HTTPException(409, str(exc)) from None
     ds.log_activity(_uid(request), "approve_evidence", "grid_evidence_files", eid, status)
-    return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True, "status": status})
 
 
 @router.get("/api/evidence/file/{eid}/versions")
@@ -843,6 +919,8 @@ async def api_evidence_replace(request: Request, control_id: int, eid: int,
     """Upload a new version of an existing evidence file."""
     if _evidence_file_control_in_scope_or_404(request, eid) != control_id:
         raise HTTPException(404, "Evidence file not found for this control")
+    ctrl = _control_in_scope_or_404(request, control_id)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     notes, expires_at = _s(notes), _s(expires_at)
     content = await file.read(MAX_FILE_SIZE + 1)
     try:
@@ -1021,15 +1099,18 @@ async def api_evidence_bulk_approve(request: Request):
     """Approve or reject multiple evidence files at once."""
     body = await _json_body(request)
     eids = body.get("ids", [])
-    status = body.get("status", "Approved")
-    if not eids or not isinstance(eids, list):
-        raise HTTPException(400, "ids (list of evidence file IDs) required")
-    if status not in ("Approved", "Rejected"):
-        raise HTTPException(400, "status must be Approved or Rejected")
-    count = ds.bulk_approve_evidence(eids, status, _uid(request), bu_scope=bu_scope_ids(request.state.user))
+    if not eids or not isinstance(eids, list) or len(eids) > 500:
+        raise HTTPException(400, "ids (a list of up to 500 evidence file IDs) required")
+    if not all(type(e) is int and e > 0 for e in eids):
+        raise HTTPException(422, "ids must be whole numbers")
+    status, reason = _review_decision_or_422(body.get("status"), body.get("comment"))
+    user = request.state.user
+    count, skipped = ds.bulk_approve_evidence(
+        eids, status, _uid(request), bu_scope=bu_scope_ids(user), reason=reason,
+        may_review=lambda audit_id: _team.may_work_on(user, audit_id) and _team.may_read(user, audit_id))
     ds.log_activity(_uid(request), "bulk_approve_evidence", "grid_evidence_files", 0,
                     f"{count} files → {status}")
-    return JSONResponse({"ok": True, "count": count})
+    return JSONResponse({"ok": True, "count": count, "skipped": skipped})
 
 
 @router.get("/api/evidence-all")
@@ -1136,7 +1217,8 @@ async def api_evidence_items_create(request: Request, control_id: int):
         raise HTTPException(400, "Item name is required")
     desc = (body.get("description") or "").strip()
     required = body.get("required", 1)
-    _control_in_scope_or_404(request, control_id)
+    ctrl = _control_in_scope_or_404(request, control_id)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     iid = ds.create_evidence_item(control_id, name, desc, required)
     ds.log_activity(_uid(request), "create_evidence_item", "grid_evidence_items", iid, name)
     return JSONResponse({"id": iid}, status_code=201)
@@ -1145,7 +1227,8 @@ async def api_evidence_items_create(request: Request, control_id: int):
 @router.delete("/api/evidence-items/{item_id}")
 @require_capability("grid.evidence.upload")
 async def api_evidence_items_delete(request: Request, item_id: int):
-    _evidence_item_in_scope_or_404(request, item_id)
+    ctrl = _evidence_item_in_scope_or_404(request, item_id)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     ds.delete_evidence_item(item_id)
     ds.log_activity(_uid(request), "delete_evidence_item", "grid_evidence_items", item_id)
     return JSONResponse({"ok": True})
@@ -1259,7 +1342,7 @@ def _ask_nc_assignment_email(ncid: int) -> None:
 
 
 @router.get("/api/ncs")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.view")
 async def api_ncs_list(request: Request):
     raw_audit_id = request.query_params.get("audit_id")
     audit_id = _parse_audit_id(raw_audit_id) if raw_audit_id else None
@@ -1267,30 +1350,32 @@ async def api_ncs_list(request: Request):
         _audit_in_scope_or_404(request, audit_id)
     status = request.query_params.get("status")
     cap_status = request.query_params.get("cap_status")
-    return JSONResponse(ds.list_ncs(
+    return JSONResponse(_only_visible(request, ds.list_ncs(
         audit_id=audit_id,
         status=status,
         cap_status=cap_status,
         bu_scope=bu_scope_ids(request.state.user),
-    ))
+    )))
 
 
 @router.get("/api/ncs/{ncid}")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.view")
 async def api_ncs_detail(request: Request, ncid: int):
-    nc = ds.get_nc(ncid, bu_scope=bu_scope_ids(request.state.user))
-    if not nc:
-        raise HTTPException(404, "Non-conformance not found")
-    return JSONResponse(nc)
+    return JSONResponse(_nc_in_scope_or_404(request, ncid))
 
 
 @router.post("/api/ncs")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.raise")
 async def api_ncs_create(request: Request):
     body = await _json_body(request)
     audit_id = _parse_audit_id(body.get("audit_id"))
     _audit_in_scope_or_404(request, audit_id)
+    _work_or_403(request, audit_id)
     body["audit_id"] = audit_id
+    if body.get("assigned_to") not in (None, ""):
+        body["assigned_to"] = _org_person_or_422(request, body["assigned_to"], "assigned_to")
+    else:
+        body["assigned_to"] = None
     raw_control_id = body.get("control_id")
     if raw_control_id not in (None, ""):
         if type(raw_control_id) is int:
@@ -1356,9 +1441,17 @@ async def api_ncs_create(request: Request):
 
 
 @router.put("/api/ncs/{ncid}")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.raise")
 async def api_ncs_update(request: Request, ncid: int):
     body = await _json_body(request)
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
+    if "cap_status" in body or "status" in body:
+        raise HTTPException(422, "A finding's stage changes only through its own steps: advance, revert, the "
+                                 "management decision, or the owner's answer.")
+    body.pop("verified_by", None)  # set by the verify step to the person who verified, never sent
+    if body.get("assigned_to") not in (None, ""):
+        body["assigned_to"] = _org_person_or_422(request, body["assigned_to"], "assigned_to")
     bu_scope = bu_scope_ids(request.state.user)
     # Check if assignment is changing — fetch old NC first
     new_assignee = body.get("assigned_to")
@@ -1387,11 +1480,15 @@ async def api_ncs_delete(request: Request, ncid: int):
 
 
 @router.put("/api/ncs/{ncid}/advance")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.verify")
 async def api_ncs_advance(request: Request, ncid: int):
     """Advance NC to next CAP lifecycle step."""
-    _nc_in_scope_or_404(request, ncid)
-    new_status = ds.advance_cap_status(ncid, _uid(request))
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
+    try:
+        new_status = _check_locked(ds.advance_cap_status, ncid, _uid(request))
+    except ds.FindingRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
     if new_status is None:
         raise HTTPException(404, "Non-conformance not found")
     ds.log_activity(_uid(request), "advance_cap", "grid_non_conformances", ncid, new_status)
@@ -1399,11 +1496,12 @@ async def api_ncs_advance(request: Request, ncid: int):
 
 
 @router.put("/api/ncs/{ncid}/revert")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.verify")
 async def api_ncs_revert(request: Request, ncid: int):
     """Revert NC to previous CAP lifecycle step."""
-    _nc_in_scope_or_404(request, ncid)
-    new_status = ds.revert_cap_status(ncid)
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
+    new_status = _check_locked(ds.revert_cap_status, ncid)
     if new_status is None:
         raise HTTPException(404, "Non-conformance not found")
     ds.log_activity(_uid(request), "revert_cap", "grid_non_conformances", ncid, new_status)
@@ -1411,7 +1509,7 @@ async def api_ncs_revert(request: Request, ncid: int):
 
 
 @router.put("/api/ncs/{ncid}/mgmt-response")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.mgmt_decide")
 async def api_ncs_mgmt_response(request: Request, ncid: int):
     """Manager approves or rejects a CAP with optional response text and deadline."""
     body = await _json_body(request)
@@ -1421,11 +1519,14 @@ async def api_ncs_mgmt_response(request: Request, ncid: int):
     response_text = body.get("response") or None
     response_deadline = body.get("response_deadline") or None
     _nc_in_scope_or_404(request, ncid)
-    new_cap = ds.submit_mgmt_response(
-        ncid, _uid(request), status,
-        response_text=response_text,
-        response_deadline=response_deadline,
-    )
+    try:
+        new_cap = _check_locked(ds.submit_mgmt_response,
+            ncid, _uid(request), status,
+            response_text=response_text,
+            response_deadline=response_deadline,
+        )
+    except ds.FindingRefused as exc:
+        raise HTTPException(409, str(exc)) from exc
     if new_cap is None:
         raise HTTPException(404, "Non-conformance not found")
     action = "approve_cap" if status == "Approved" else "reject_cap"
@@ -1436,7 +1537,7 @@ async def api_ncs_mgmt_response(request: Request, ncid: int):
 # ── NC-Evidence Links ──────────────────────────────────────────────────────
 
 @router.get("/api/ncs/{ncid}/evidence")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.view")
 async def api_nc_evidence_list(request: Request, ncid: int):
     """List all evidence files linked to a non-conformance."""
     _nc_in_scope_or_404(request, ncid)
@@ -1444,18 +1545,20 @@ async def api_nc_evidence_list(request: Request, ncid: int):
 
 
 @router.get("/api/ncs/{ncid}/evidence/available")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.raise")
 async def api_nc_evidence_available(request: Request, ncid: int):
     """List evidence files from the same audit that are not yet linked."""
-    _nc_in_scope_or_404(request, ncid)
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
     return JSONResponse(ds.get_available_evidence_for_nc(ncid))
 
 
 @router.post("/api/ncs/{ncid}/evidence")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.raise")
 async def api_nc_evidence_link(request: Request, ncid: int):
     """Link an evidence file to an NC."""
-    _nc_in_scope_or_404(request, ncid)
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
     body = await _json_body(request)
     eid = body.get("evidence_file_id")
     if not eid:
@@ -1489,10 +1592,11 @@ async def api_nc_evidence_link(request: Request, ncid: int):
 
 
 @router.delete("/api/ncs/{ncid}/evidence/{link_id}")
-@require_capability("grid.nc.manage")
+@require_capability("grid.finding.raise")
 async def api_nc_evidence_unlink(request: Request, ncid: int, link_id: int):
     """Remove an NC-evidence link."""
-    _nc_in_scope_or_404(request, ncid)
+    nc = _nc_in_scope_or_404(request, ncid)
+    _work_or_403(request, nc["audit_id"])
     db = get_db()
     try:
         link = db.execute("SELECT nc_id FROM grid_nc_evidence WHERE id=%s", (link_id,)).fetchone()
@@ -1595,9 +1699,12 @@ async def api_approvals_list(request: Request, evidence_id: int):
 @router.post("/api/approvals/{evidence_id}")
 @require_capability("grid.evidence.approve")
 async def api_approvals_request(request: Request, evidence_id: int):
-    _evidence_file_control_in_scope_or_404(request, evidence_id)
+    ctrl = _control_in_scope_or_404(request, _evidence_file_control_in_scope_or_404(request, evidence_id))
+    _work_or_403(request, ctrl["audit_id"])
     body = await _json_body(request)
-    approver_id = body.get("approver_id", _uid(request))
+    raw = body.get("approver_id")
+    approver_id = (_uid(request) if raw in (None, "") or str(raw) == str(_uid(request))
+                   else _org_person_or_422(request, raw, "approver_id"))
     apid = ds.request_approval(evidence_id, approver_id)
     ds.log_activity(_uid(request), "request_approval", "grid_approvals", apid)
     return JSONResponse({"id": apid}, status_code=201)
@@ -1606,11 +1713,15 @@ async def api_approvals_request(request: Request, evidence_id: int):
 @router.put("/api/approvals/{approval_id}/decide")
 @require_capability("grid.evidence.approve")
 async def api_approvals_decide(request: Request, approval_id: int):
-    _approval_in_scope_or_404(request, approval_id)
+    evidence_id = _approval_in_scope_or_404(request, approval_id)
+    ctrl = _control_in_scope_or_404(request, _evidence_file_control_in_scope_or_404(request, evidence_id))
+    _work_or_403(request, ctrl["audit_id"])
     body = await _json_body(request)
-    status = body.get("status", "approved")
-    comments = body.get("comments")
-    ds.decide_approval(approval_id, status, comments)
+    status, reason = _review_decision_or_422(body.get("status"), body.get("comments"))
+    try:
+        _check_locked(ds.decide_approval, approval_id, status, reason, _uid(request))
+    except ds.ReviewRefused as exc:
+        raise HTTPException(409, str(exc)) from None
     ds.log_activity(_uid(request), "decide_approval", "grid_approvals", approval_id, status)
     return JSONResponse({"ok": True})
 
@@ -1853,8 +1964,15 @@ async def api_scores_list(request: Request, audit_id: int):
 @router.get("/api/activity")
 @require_capability("module.grid.access")
 async def api_activity_list(request: Request):
-    limit = int(request.query_params.get("limit", "50"))
-    return JSONResponse(ds.list_activity(limit))
+    try:
+        limit = max(1, min(int(request.query_params.get("limit", "50")), 200))
+    except ValueError:
+        raise HTTPException(422, "limit must be a whole number") from None
+    rows = ds.list_activity(limit)
+    visible = _team.visible_audit_ids(request.state.user)
+    if visible is not None:  # an external auditor: only the audits they are on the team of
+        rows = [r for r in rows if r.get("entity_type") == "grid_audits" and r.get("entity_id") in visible]
+    return JSONResponse(rows)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1865,7 +1983,7 @@ async def api_activity_list(request: Request):
 @require_capability("module.grid.access")
 async def api_dashboard(request: Request):
     """Summary stats across all audits for the dashboard view."""
-    audits = ds.list_audits(bu_scope=bu_scope_ids(request.state.user))
+    audits = _only_visible(request, ds.list_audits(bu_scope=bu_scope_ids(request.state.user)), "id")
     total_audits = len(audits)
     total_controls = sum(a.get("total_controls", 0) for a in audits)
     complete_controls = sum(a.get("complete_controls", 0) for a in audits)
@@ -2456,7 +2574,7 @@ async def api_report_docx(request: Request, audit_id: int):
 @require_capability("grid.audits.view")
 async def api_reports_list(request: Request):
     """List all audits with stats for the reports view."""
-    audits = ds.list_audits(bu_scope=bu_scope_ids(request.state.user))
+    audits = _only_visible(request, ds.list_audits(bu_scope=bu_scope_ids(request.state.user)), "id")
     result = []
     for a in audits:
         stats = ds.get_audit_stats(a["id"])
@@ -2479,31 +2597,44 @@ async def api_reports_list(request: Request):
 # REPORT PERSISTENCE (saved generated reports)
 # ═════════════════════════════════════════════════════════════════════════════
 
+def _report_readable(request: Request, audit_id) -> bool:
+    """An external auditor reads a report only once the lead has signed the audit; before that it is an internal
+    draft. Everyone else with grid.report.view reads the reports of the audits they may open."""
+    if _team.visible_audit_ids(request.state.user) is None:
+        return True
+    return any(s.get("role") == "lead" for s in ds.get_signoffs(audit_id))
+
+
 @router.get("/api/reports/saved")
-@require_capability("grid.ai.report")
+@require_capability("grid.report.view")
 async def api_saved_reports_list(request: Request):
     """List all saved report records, optionally filtered by audit_id."""
     raw_audit_id = request.query_params.get("audit_id")
     audit_id = _parse_positive_id(raw_audit_id, "audit_id") if raw_audit_id else None
     if audit_id is not None:
         _audit_in_scope_or_404(request, audit_id)
-    return JSONResponse(ds.list_reports(
+    rows = _only_visible(request, ds.list_reports(
         audit_id=audit_id, bu_scope=bu_scope_ids(request.state.user),
     ))
+    return JSONResponse([r for r in rows if _report_readable(request, r.get("audit_id"))])
 
 
 @router.get("/api/reports/saved/{rid}")
-@require_capability("grid.ai.report")
+@require_capability("grid.report.view")
 async def api_saved_report_detail(request: Request, rid: int):
     rpt = _report_in_scope_or_404(request, rid)
+    if not _report_readable(request, rpt.get("audit_id")):
+        raise HTTPException(404, "Report not found")
     return JSONResponse(rpt)
 
 
 @router.get("/api/reports/saved/{rid}/download")
-@require_capability("grid.ai.report")
+@require_capability("grid.report.view")
 async def api_saved_report_download(request: Request, rid: int):
     """Download a previously saved report file."""
     rpt = _report_in_scope_or_404(request, rid)
+    if not _report_readable(request, rpt.get("audit_id")):
+        raise HTTPException(404, "Report not found")
     fp = _report_file_path_or_404(rpt)
     if not fp.is_file():
         raise HTTPException(404, "Report file missing from disk")
@@ -2569,7 +2700,9 @@ async def api_audit_create_followup(request: Request, aid: int):
     """Create a follow-up audit linked to the parent. Optionally carries forward open NCs."""
     _audit_in_scope_or_404(request, aid)
     body = await _json_body(request)
-    body.setdefault("lead_id", _uid(request))
+    raw_lead = body.get("lead_id")
+    body["lead_id"] = (_uid(request) if raw_lead in (None, "") or str(raw_lead) == str(_uid(request))
+                       else _org_person_or_422(request, raw_lead, "lead_id", "audit_lead"))
     new_aid = ds.create_followup_audit(aid, body)
     if new_aid is None:
         raise HTTPException(404, "Parent audit not found")
@@ -2622,16 +2755,22 @@ async def api_audit_signoffs(request: Request, aid: int):
 
 
 @router.post("/api/audits/{aid}/signoffs")
-@require_capability("grid.audit.edit")
+@require_capability("grid.audit.review_signoff")
 async def api_audit_signoff(request: Request, aid: int):
-    """Record a sign-off (lead or reviewer)."""
+    """Record a sign-off. The lead signature needs grid.audit.edit (Audit Lead). The reviewer signature (owner decision
+    D3) may come from an Audit Lead or an auditor on the audit's team, never the person who signed as lead."""
+    from core.rbac import has_capability
     body = await _json_body(request)
     role = body.get("role")
     if role not in ("lead", "reviewer"):
         raise HTTPException(400, "role must be 'lead' or 'reviewer'")
     _audit_in_scope_or_404(request, aid)
+    if role == "lead" and not has_capability(request.state.user, "grid.audit.edit"):
+        raise HTTPException(403, "Only an Audit Lead signs as lead")
+    if role == "reviewer":
+        _work_or_403(request, aid)
     try:
-        sid = ds.sign_off_audit(aid, _uid(request), role, body.get("comment"))
+        sid = _check_locked(ds.sign_off_audit, aid, _uid(request), role, body.get("comment"))
     except ds.SignoffConflict as exc:
         raise HTTPException(409, str(exc))
     if sid is None:
@@ -2680,6 +2819,87 @@ async def api_audit_unlock(request: Request, aid: int):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
+# AUDIT TEAM (audit workflow plan, A2)
+# ═════════════════════════════════════════════════════════════════════════════
+
+@router.get("/api/audits/{aid}/team")
+@require_capability("module.grid.access")
+async def api_audit_team(request: Request, aid: int):
+    _audit_in_scope_or_404(request, aid)
+    from core.rbac import has_capability
+    user = request.state.user
+    return JSONResponse({"members": _team.list_team(user, aid),
+                         "can_manage": has_capability(user, "grid.control.assign")})
+
+
+@router.get("/api/audits/{aid}/team/candidates")
+@require_capability("grid.control.assign")
+async def api_audit_team_candidates(request: Request, aid: int):
+    _audit_in_scope_or_404(request, aid)
+    return JSONResponse(_team.candidates(request.state.user, aid))
+
+
+@router.post("/api/audits/{aid}/team", status_code=201)
+@require_capability("grid.control.assign")
+async def api_audit_team_add(request: Request, aid: int):
+    _audit_in_scope_or_404(request, aid)
+    body = await _json_body(request)
+    added = _team.add_member(request.state.user, aid, body.get("user_id"), body.get("team_role"))
+    ds.log_activity(_uid(request), "add_audit_team_member", "grid_audits", aid,
+                    f"{added['full_name']} as {_team.TEAM_ROLE_LABELS[added['team_role']]}")
+    return JSONResponse({"ok": True}, status_code=201)
+
+
+@router.delete("/api/audits/{aid}/team/{user_id}")
+@require_capability("grid.control.assign")
+async def api_audit_team_remove(request: Request, aid: int, user_id: int):
+    _audit_in_scope_or_404(request, aid)
+    _team.remove_member(request.state.user, aid, user_id)
+    ds.log_activity(_uid(request), "remove_audit_team_member", "grid_audits", aid, f"user {user_id}")
+    return JSONResponse({"ok": True})
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# FINDINGS ASSIGNED TO ME (audit workflow plan, A5)
+# ═════════════════════════════════════════════════════════════════════════════
+# The person a finding is assigned to writes its root cause and corrective action, submits the plan for the
+# management decision, and says when it is done. The assignment opens only that finding, never the rest of the audit.
+
+@router.get("/api/my-findings")
+@require_capability("grid.finding.respond")
+async def api_my_findings(request: Request):
+    return _no_store(ds.list_my_findings(_uid(request)))
+
+
+@router.put("/api/my-findings/{ncid}")
+@require_capability("grid.finding.respond")
+async def api_my_finding_answer(request: Request, ncid: int):
+    body = await _json_body(request)
+    action = body.get("action", "save")
+    if action not in ("save", "submit", "implemented"):
+        raise HTTPException(422, "Choose save, submit or implemented")
+    answers = {}
+    for field in ds.OWNER_FINDING_FIELDS:
+        if field not in body:
+            continue
+        value = body[field]
+        if value is not None and not isinstance(value, str):
+            raise HTTPException(422, f"Send the {field.replace('_', ' ')} as text")
+        value = (value or "").strip()
+        if len(value) > 4000:
+            raise HTTPException(422, f"Keep the {field.replace('_', ' ')} under 4,000 characters")
+        answers[field] = value
+    try:
+        stage = _check_locked(ds.answer_my_finding, ncid, _uid(request), answers, action)
+    except LookupError:
+        raise HTTPException(404, "Finding not found") from None
+    except ds.FindingRefused as exc:
+        raise HTTPException(409, str(exc)) from None
+    ds.log_activity(_uid(request), f"owner_{action}_nc", "grid_non_conformances", ncid, stage)
+    return JSONResponse({"ok": True, "cap_status": stage})
+
+
+# ═════════════════════════════════════════════════════════════════════════════
 # PROGRAM DASHBOARD
 # ═════════════════════════════════════════════════════════════════════════════
 
@@ -2687,7 +2907,8 @@ async def api_audit_unlock(request: Request, aid: int):
 @require_capability("module.grid.access")
 async def api_program_dashboard(request: Request):
     """Multi-audit program overview: posture, trends, NC summary."""
-    return JSONResponse(ds.get_program_dashboard(bu_scope=bu_scope_ids(request.state.user)))
+    return JSONResponse(ds.get_program_dashboard(bu_scope=bu_scope_ids(request.state.user),
+                                                 audit_ids=_team.visible_audit_ids(request.state.user)))
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2720,7 +2941,8 @@ async def api_attach_vault_item(request: Request, cid: int):
         raise HTTPException(400, "vault_evidence_id required")
     if isinstance(vault_id, bool) or not str(vault_id).isascii() or not str(vault_id).isdigit():
         raise HTTPException(400, "vault_evidence_id must be a positive integer")
-    _control_in_scope_or_404(request, cid)
+    ctrl = _control_in_scope_or_404(request, cid)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     eid = ds.attach_vault_item_to_grid_control(cid, int(vault_id), _uid(request), request.state.user)
     if eid is None:
         raise HTTPException(404, "Vault evidence item not found or archived")
@@ -2750,7 +2972,8 @@ async def api_attach_aria_policy(request: Request, cid: int):
     aria_doc_id = body.get("aria_document_id")
     if not aria_doc_id:
         raise HTTPException(400, "aria_document_id required")
-    _control_in_scope_or_404(request, cid)
+    ctrl = _control_in_scope_or_404(request, cid)
+    _work_or_403(request, ctrl["audit_id"], assignee_id=ctrl["assignee_id"])
     eid = ds.attach_aria_policy_as_evidence(cid, int(aria_doc_id), _uid(request), actor=request.state.user)
     if eid is None:
         raise HTTPException(404, "ARIA document not found")
@@ -2764,6 +2987,7 @@ async def api_attach_aria_policy(request: Request, cid: int):
 async def api_auto_attach_policies(request: Request, aid: int):
     """Scan every control in an audit and auto-attach matching ARIA policies."""
     _audit_in_scope_or_404(request, aid)
+    _work_or_403(request, aid)
     result = ds.auto_attach_aria_policies_to_audit(
         aid, system_user_id=_uid(request), actor=request.state.user
     )
@@ -2889,7 +3113,8 @@ async def grid_assignments_page(request: Request):
     from core.rbac import has_capability
     user = request.state.user
     if not any(has_capability(user, c) for c in
-               ("grid.assignment.respond", "grid.assignment.manage", "grid.assignment.review")):
+               ("grid.assignment.respond", "grid.assignment.manage", "grid.assignment.review",
+                "grid.finding.respond")):
         raise HTTPException(404, "Not found")
     return _templates.TemplateResponse(request, "assignments.html", {
         "user": user, **shell_ctx(request, active_module="grid", active_section="assignments")})

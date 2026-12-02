@@ -13,7 +13,7 @@ import string
 from difflib import get_close_matches
 
 from core.auth import hash_password
-from core.rbac import ALL_ROLES, EMPLOYEE, SUPER_ADMIN
+from core.rbac import ALL_ROLES, EMPLOYEE, SUPER_ADMIN, role_combination_error
 from database import get_db, insert_returning_id
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+\.[^@\s]+$")
@@ -181,6 +181,10 @@ def parse_users_excel(file_bytes, is_super: bool, caller_org_id):
         if SUPER_ADMIN in valid_roles and not is_super:
             valid_roles.remove(SUPER_ADMIN)
             warnings.append(f"Row {row_idx}: Super Administrator role can only be granted by a super admin -- dropped")
+        problem = role_combination_error(valid_roles)
+        if problem:
+            user["error"] = problem
+            warnings.append(f"Row {row_idx}: {problem} -- will be skipped on import")
         user["roles"] = valid_roles
 
         bu_raw = str(row_data.get("business_unit", "")).strip()
@@ -277,6 +281,10 @@ def bulk_create_users(rows, admin: dict, bu_overrides=None, org_overrides=None):
                 if not (email and username and full_name):
                     skipped += 1
                     continue
+                role_keys = row.get("roles") or [EMPLOYEE]
+                if role_combination_error(role_keys):  # the rows come back from the browser: check them again
+                    skipped += 1
+                    continue
 
                 dup = db.execute(
                     "SELECT id FROM users WHERE username=%s OR email=%s",
@@ -304,7 +312,6 @@ def bulk_create_users(rows, admin: dict, bu_overrides=None, org_overrides=None):
                 """, (username, email, full_name, hash_password(temp_pw), initials,
                       target_org_id, business_unit_id))
 
-                role_keys = row.get("roles") or [EMPLOYEE]
                 for rk in role_keys:
                     if rk == SUPER_ADMIN and not is_super:
                         continue

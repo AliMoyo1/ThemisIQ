@@ -61,7 +61,8 @@ ALLOWED = {
     rbac.SUPER_ADMIN: ALL_KINDS,
     rbac.DPO: SENTINEL | {("grid", "audit"), ("erm", "risk"), ("erm", "obligation"), ("platform", "risk"),
                           ("aria", "control"), ("aria", "document"), ("evidence", "item")},
-    rbac.COMPLIANCE_MGR: {("sentinel", "ropa"), ("grid", "audit"), ("bcm", "plan"), ("bcm", "incident"),
+    # A Compliance Manager reads findings since they decide corrective action plans (grid.finding.view, D4).
+    rbac.COMPLIANCE_MGR: {("sentinel", "ropa"), ("grid", "audit"), ("grid", "nc"), ("bcm", "plan"), ("bcm", "incident"),
                           ("erm", "risk"), ("erm", "obligation"), ("platform", "risk"), ("orm", "event"),
                           ("orm", "kri"), ("aria", "control"), ("aria", "document"), ("evidence", "item")},
     rbac.EMPLOYEE: {("bcm", "plan"), ("bcm", "incident"), ("aria", "control"), ("aria", "document"),

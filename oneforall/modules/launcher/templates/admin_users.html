@@ -477,12 +477,24 @@
         <select name="role_key"
                 class="role-add-select" aria-label="Grant role">
           <option value="" disabled selected>+ grant…</option>
-          {% for rk in all_roles %}{% if rk not in u.role_keys and (is_super or rk != 'super_admin') %}
+          {% for rk in all_roles %}{% if rk not in u.role_keys and (is_super or rk != 'super_admin')
+                                         and rk not in ('auditor', 'external_auditor') %}
             <option value="{{ rk }}">{{ role_labels.get(rk, rk) }}</option>
           {% endif %}{% endfor %}
         </select>
       </form>
       {% endif %}
+      {# ── Auditor: one role with an Internal/External switch (audit workflow plan, A1) ── #}
+      {% set at = 'external' if 'external_auditor' in u.role_keys else ('internal' if 'auditor' in u.role_keys else 'none') %}
+      <form method="post" action="/admin/users/{{ u.id }}/auditor-type" data-sd="inline-flex">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <select name="auditor_type" class="role-add-select" aria-label="Auditor type for {{ u.full_name or u.username }}">
+          <option value="none" {% if at == 'none' %}selected{% endif %}>Auditor: none</option>
+          <option value="internal" {% if at == 'internal' %}selected{% endif %}>Auditor: internal</option>
+          <option value="external" {% if at == 'external' %}selected{% endif %}>Auditor: external</option>
+        </select>
+      </form>
+      {% if u.role_conflict %}<span class="b-pwrst" title="{{ u.role_conflict }}">Roles to fix: {{ u.role_conflict }}</span>{% endif %}
     </div>
   </td>
 
