@@ -1,5 +1,5 @@
 {
-  "route_count": 1321,
+  "route_count": 1328,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -4038,6 +4038,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4070,6 +4071,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4102,6 +4104,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4134,6 +4137,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4166,6 +4170,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4198,6 +4203,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4230,6 +4236,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4262,6 +4269,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4294,6 +4302,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4326,6 +4335,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4358,6 +4368,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4390,6 +4401,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4422,6 +4434,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4454,6 +4467,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4486,6 +4500,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4518,6 +4533,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4550,6 +4566,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4582,6 +4599,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4614,6 +4632,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4646,6 +4665,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4678,6 +4698,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4710,6 +4731,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4786,6 +4808,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4818,6 +4841,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4850,6 +4874,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4925,6 +4950,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -4957,6 +4983,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5055,6 +5082,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5087,6 +5115,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5119,6 +5148,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5151,6 +5181,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5183,6 +5214,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5215,6 +5247,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5247,6 +5280,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5279,6 +5313,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5311,6 +5346,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5343,6 +5379,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5397,6 +5434,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5429,6 +5467,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5461,6 +5500,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5493,6 +5533,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5525,6 +5566,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5557,6 +5599,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5589,6 +5632,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5621,6 +5665,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5653,6 +5698,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5685,6 +5731,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5717,6 +5764,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5749,6 +5797,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5781,6 +5830,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5813,6 +5863,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5845,6 +5896,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5877,6 +5929,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5909,6 +5962,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5941,6 +5995,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -5973,6 +6028,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6005,6 +6061,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6037,6 +6094,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6069,6 +6127,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6101,6 +6160,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6133,6 +6193,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6165,6 +6226,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6197,6 +6259,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6229,6 +6292,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6261,6 +6325,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6293,6 +6358,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6325,6 +6391,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6357,6 +6424,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6389,6 +6457,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6421,6 +6490,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6453,6 +6523,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6485,6 +6556,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6517,6 +6589,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6549,6 +6622,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6581,6 +6655,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6613,6 +6688,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6645,6 +6721,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6677,6 +6754,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6709,6 +6787,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6741,6 +6820,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6773,6 +6853,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6805,6 +6886,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6837,6 +6919,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6869,6 +6952,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6901,6 +6985,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6933,6 +7018,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6965,6 +7051,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -6997,6 +7084,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -7029,6 +7117,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -7061,6 +7150,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -7093,6 +7183,7 @@
       "roles_by_capability": {
         "module.aria.access": [
           "audit_lead",
+          "auditor",
           "compliance_manager",
           "control_owner",
           "dpo",
@@ -17194,6 +17285,7 @@
       "roles_by_capability": {
         "grid.evidence.approve": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -17243,6 +17335,7 @@
       "roles_by_capability": {
         "grid.evidence.approve": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -17763,11 +17856,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.audit.edit"
+        "grid.audit.review_signoff"
       ],
       "roles_by_capability": {
-        "grid.audit.edit": [
+        "grid.audit.review_signoff": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -17822,6 +17916,97 @@
         "grid"
       ],
       "name": "api_audits_stats",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{aid}/team",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "module.grid.access"
+      ],
+      "roles_by_capability": {
+        "module.grid.access": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "dpo",
+          "external_auditor",
+          "grc_officer",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [
+        "grid"
+      ],
+      "name": "api_audit_team",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{aid}/team",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.control.assign"
+      ],
+      "roles_by_capability": {
+        "grid.control.assign": [
+          "audit_lead",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_team_add",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{aid}/team/candidates",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.control.assign"
+      ],
+      "roles_by_capability": {
+        "grid.control.assign": [
+          "audit_lead",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_team_candidates",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{aid}/team/{user_id}",
+      "methods": [
+        "DELETE"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.control.assign"
+      ],
+      "roles_by_capability": {
+        "grid.control.assign": [
+          "audit_lead",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_team_remove",
       "maturity": "",
       "notes": ""
     },
@@ -18298,6 +18483,7 @@
       "roles_by_capability": {
         "grid.evidence.approve": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18367,6 +18553,7 @@
       "roles_by_capability": {
         "grid.evidence.approve": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18761,6 +18948,76 @@
       "notes": ""
     },
     {
+      "path": "/grid/api/my-findings",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.respond"
+      ],
+      "roles_by_capability": {
+        "grid.finding.respond": [
+          "audit_lead",
+          "auditor",
+          "bcm_manager",
+          "bcm_responder",
+          "compliance_manager",
+          "control_owner",
+          "dpo",
+          "employee",
+          "grc_officer",
+          "incident_commander",
+          "org_admin",
+          "policy_approver",
+          "policy_author",
+          "privacy_analyst",
+          "risk_owner",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_my_findings",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/my-findings/{ncid}",
+      "methods": [
+        "PUT"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.respond"
+      ],
+      "roles_by_capability": {
+        "grid.finding.respond": [
+          "audit_lead",
+          "auditor",
+          "bcm_manager",
+          "bcm_responder",
+          "compliance_manager",
+          "control_owner",
+          "dpo",
+          "employee",
+          "grc_officer",
+          "incident_commander",
+          "org_admin",
+          "policy_approver",
+          "policy_author",
+          "privacy_analyst",
+          "risk_owner",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_my_finding_answer",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/grid/api/ncs",
       "methods": [
         "GET"
@@ -18768,11 +19025,14 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.view"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.view": [
           "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -18789,11 +19049,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.raise"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.raise": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18831,11 +19092,14 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.view"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.view": [
           "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -18852,11 +19116,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.raise"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.raise": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18873,11 +19138,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.verify"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.verify": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18894,11 +19160,14 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.view"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.view": [
           "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -18915,11 +19184,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.raise"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.raise": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18936,11 +19206,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.raise"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.raise": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18957,11 +19228,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.raise"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.raise": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -18978,11 +19250,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.mgmt_decide"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.mgmt_decide": [
           "audit_lead",
+          "compliance_manager",
           "super_admin"
         ]
       },
@@ -18999,11 +19272,12 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.nc.manage"
+        "grid.finding.verify"
       ],
       "roles_by_capability": {
-        "grid.nc.manage": [
+        "grid.finding.verify": [
           "audit_lead",
+          "auditor",
           "super_admin"
         ]
       },
@@ -19410,11 +19684,13 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.ai.report"
+        "grid.report.view"
       ],
       "roles_by_capability": {
-        "grid.ai.report": [
+        "grid.report.view": [
           "audit_lead",
+          "auditor",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -19473,11 +19749,13 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.ai.report"
+        "grid.report.view"
       ],
       "roles_by_capability": {
-        "grid.ai.report": [
+        "grid.report.view": [
           "audit_lead",
+          "auditor",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -19494,11 +19772,13 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "grid.ai.report"
+        "grid.report.view"
       ],
       "roles_by_capability": {
-        "grid.ai.report": [
+        "grid.report.view": [
           "audit_lead",
+          "auditor",
+          "external_auditor",
           "super_admin"
         ]
       },
@@ -20381,6 +20661,31 @@
       },
       "license_modules_required": [],
       "name": "admin_activate_user",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/admin/users/{uid}/auditor-type",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.launcher.routes_admin",
+      "gate": "capability",
+      "capabilities": [
+        "platform.manage_users",
+        "platform.manage_org_users"
+      ],
+      "roles_by_capability": {
+        "platform.manage_users": [
+          "super_admin"
+        ],
+        "platform.manage_org_users": [
+          "org_admin",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "admin_set_auditor_type",
       "maturity": "",
       "notes": ""
     },

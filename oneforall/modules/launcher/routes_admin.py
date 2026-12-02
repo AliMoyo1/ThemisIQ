@@ -211,6 +211,15 @@ async def admin_grant_role(request: Request, uid: int,
         if not target:
             return _render_admin_users(request, admin,
                 {"type": "error", "message": "User not found."})
+        from core.rbac import EXCLUSIVE_ROLES, role_combination_error
+        held = _held_roles(db, uid)
+        # Employee, which every new account starts with, gives way to a role that is held alone (decision D1).
+        drop_employee = role_key in EXCLUSIVE_ROLES and held <= {EMPLOYEE}
+        problem = role_combination_error((held - {EMPLOYEE} if drop_employee else held) | {role_key})
+        if problem:
+            return _render_admin_users(request, admin, {"type": "error", "message": problem})
+        if drop_employee:
+            db.execute("DELETE FROM user_roles WHERE user_id=%s AND role_key=%s", (uid, EMPLOYEE))
         db.execute(
             "INSERT INTO user_roles (user_id, role_key, granted_by) "
             "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
@@ -220,6 +229,65 @@ async def admin_grant_role(request: Request, uid: int,
         log_audit(admin, "platform",
                   "Granted role '" + role_key + "' to " + target["username"],
                   "user", uid, role_key)
+    finally:
+        db.close()
+    return RedirectResponse("/admin/users", status_code=302)
+
+
+def _held_roles(db, uid: int) -> set:
+    return {r["role_key"] for r in db.execute("SELECT role_key FROM user_roles WHERE user_id=%s", (uid,)).fetchall()}
+
+
+_AUDITOR_TYPES = {"none": None, "internal": "auditor", "external": "external_auditor"}
+_AUDITOR_TYPE_LABELS = {"none": "None", "internal": "Internal", "external": "External"}
+
+
+@router.post("/admin/users/{uid}/auditor-type")
+@_require_cap("platform.manage_users", "platform.manage_org_users")
+async def admin_set_auditor_type(request: Request, uid: int,
+                                 auditor_type: str = Form(...),
+                                 csrf_token: str = Form("")):
+    """The Auditor role's Internal/External switch (audit workflow plan, A1): swaps the two roles in one transaction.
+    External is held alone (decision D1), so it is refused while the person holds any role other than Employee."""
+    admin = request.state.user
+    if not validate_csrf(request, csrf_token):
+        return _render_admin_users(request, admin,
+            {"type": "error", "message": "Invalid request. Please try again."})
+    if auditor_type not in _AUDITOR_TYPES:
+        return _render_admin_users(request, admin,
+            {"type": "error", "message": "Choose None, Internal or External."})
+    from core.rbac import role_combination_error
+    db = get_db()
+    try:
+        target = _target_user(db, uid, admin)
+        if not target:
+            return _render_admin_users(request, admin,
+                {"type": "error", "message": "User not found."})
+        held = _held_roles(db, uid)
+        before = ("external" if "external_auditor" in held else "internal" if "auditor" in held else "none")
+        if before == auditor_type and not ({"auditor", "external_auditor"} <= held):
+            return RedirectResponse("/admin/users", status_code=302)
+        after = held - {"auditor", "external_auditor"}
+        if auditor_type == "external":
+            after -= {EMPLOYEE}
+        if _AUDITOR_TYPES[auditor_type]:
+            after.add(_AUDITOR_TYPES[auditor_type])
+        if not after:
+            after = {EMPLOYEE}
+        problem = role_combination_error(after)
+        if problem:
+            return _render_admin_users(request, admin, {"type": "error", "message": problem + (
+                " Remove the other roles first." if auditor_type == "external" else "")})
+        for role in held - after:
+            db.execute("DELETE FROM user_roles WHERE user_id=%s AND role_key=%s", (uid, role))
+        for role in after - held:
+            db.execute("INSERT INTO user_roles (user_id, role_key, granted_by) VALUES (%s, %s, %s) "
+                       "ON CONFLICT DO NOTHING", (uid, role, int(admin["id"])))
+        db.commit()
+        log_audit(admin, "platform",
+                  f"Auditor type changed from {_AUDITOR_TYPE_LABELS[before]} to "
+                  f"{_AUDITOR_TYPE_LABELS[auditor_type]} for {target['username']}",
+                  "user", uid, auditor_type)
     finally:
         db.close()
     return RedirectResponse("/admin/users", status_code=302)

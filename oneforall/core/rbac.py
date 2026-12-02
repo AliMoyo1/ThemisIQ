@@ -154,7 +154,7 @@ CAPABILITIES: dict[str, set[str]] = {
     # GRC_OFFICER gets cross-module read access for oversight.
     "module.aria.access":     {SUPER_ADMIN, COMPLIANCE_MGR, POLICY_AUTHOR, POLICY_APPROVER,
                                CONTROL_OWNER, RISK_OWNER, EMPLOYEE, EXTERNAL_AUDITOR,
-                               AUDIT_LEAD, DPO, GRC_OFFICER},
+                               AUDIT_LEAD, AUDITOR, DPO, GRC_OFFICER},
     "module.grid.access":     {SUPER_ADMIN, AUDIT_LEAD, AUDITOR, COMPLIANCE_MGR,
                                EXTERNAL_AUDITOR, DPO, GRC_OFFICER},
     "module.bcm.access":      {SUPER_ADMIN, BCM_MANAGER, INCIDENT_COMMANDER, BCM_RESPONDER,
@@ -190,13 +190,28 @@ CAPABILITIES: dict[str, set[str]] = {
     "grid.control.comment":       {SUPER_ADMIN, AUDIT_LEAD, AUDITOR, EXTERNAL_AUDITOR},
     "grid.control.update_any":    {SUPER_ADMIN, AUDIT_LEAD},
     "grid.evidence.upload":       {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
-    "grid.evidence.approve":      {SUPER_ADMIN, AUDIT_LEAD},
+    # Reviewing a file is the result of testing, so an internal auditor on the audit team may do it (never on a file
+    # they uploaded themselves; the route checks the team and the uploader).
+    "grid.evidence.approve":      {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
     "grid.evidence.delete":       {SUPER_ADMIN},
     "grid.ai.parse_checklist":    {SUPER_ADMIN, AUDIT_LEAD},
     "grid.ai.gap_analysis":       {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
     "grid.ai.report":             {SUPER_ADMIN, AUDIT_LEAD},
     "grid.reminder.manage":       {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
     "grid.nc.manage":             {SUPER_ADMIN, AUDIT_LEAD},
+    # Findings (audit workflow plan, A3). Reading is wide; raising and verifying belong to the audit team (the route
+    # checks the team for an auditor); deleting stays with grid.nc.manage. Management accepts or rejects a corrective
+    # action plan. The person a finding is assigned to answers it through grid.finding.respond (A5).
+    "grid.finding.view":          {SUPER_ADMIN, AUDIT_LEAD, AUDITOR, EXTERNAL_AUDITOR, COMPLIANCE_MGR},
+    "grid.finding.raise":         {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
+    "grid.finding.verify":        {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
+    "grid.finding.mgmt_decide":   {SUPER_ADMIN, AUDIT_LEAD, COMPLIANCE_MGR},
+    "grid.finding.respond":       set(ALL_ROLES) - {EXTERNAL_AUDITOR},
+    # The second signature on an audit (A4): a different person from the lead signer, on the audit team.
+    "grid.audit.review_signoff":  {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
+    # Saved audit reports: reading and downloading. Generating and deleting stay with grid.ai.report. An external
+    # auditor reads only the reports of audits they are on the team of, once the lead has signed (the route checks).
+    "grid.report.view":           {SUPER_ADMIN, AUDIT_LEAD, AUDITOR, EXTERNAL_AUDITOR},
     "grid.vendor.manage":         {SUPER_ADMIN, AUDIT_LEAD},
     "grid.share.manage":          {SUPER_ADMIN, AUDIT_LEAD},
     "grid.cross_mapping.manage":  {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
@@ -396,6 +411,20 @@ def has_capability(user: dict | None, capability: str) -> bool:
 # Roles that read and comment but never file or change a record (owner, 2026-11-09: "an external auditor should only be
 # able to put comments and not file anything"). Someone who also holds another role writes as that role allows.
 READ_ONLY_ROLES = frozenset({EXTERNAL_AUDITOR})
+
+# Roles held alone (owner decision D1, 2026-12-01): an outside auditor never also holds a staff role, so read-only stays
+# certain. Granting one of these to someone else, or anything else to a holder, is refused; Employee, which every new
+# account starts with, is swapped out instead.
+EXCLUSIVE_ROLES = frozenset({EXTERNAL_AUDITOR})
+
+
+def role_combination_error(roles: Iterable[str]) -> str | None:
+    """Why this set of roles may not be held together, or None when it may."""
+    held = set(roles)
+    for role in EXCLUSIVE_ROLES & held:
+        if held - {role}:
+            return f"{ROLE_LABELS[role]} cannot be combined with any other role."
+    return None
 
 # What a read-only person may still send: their own sign-in and settings, reading through a form, and comments.
 # (method, path pattern); the pattern must match the whole path.

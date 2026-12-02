@@ -58,7 +58,7 @@ _KINDS = {
                                     title="title", url="/ai-governance/assessments/{id}"),
     ("grid", "audit"):        _Kind("grid", "module.grid.access", "business_unit_id", table="grid_audits",
                                     title="name", url="/grid/audits/{id}"),
-    ("grid", "nc"):           _Kind("grid", "grid.nc.manage", via_audit=True, table="grid_non_conformances",
+    ("grid", "nc"):           _Kind("grid", "grid.finding.view", via_audit=True, table="grid_non_conformances",
                                     title="title", url="/grid/?open=nc:{id}"),
     ("grid", "control"):      _Kind("grid", "module.grid.access", via_audit=True, table="grid_controls",
                                     title="name", url="/grid/controls"),
@@ -165,6 +165,21 @@ def entity_scope_sql(key: tuple, user: dict, alias: str = "") -> tuple[str, list
             f"OR business_unit_id IN ({marks})))",
             list(units),
         )
+    unit_sql, unit_params = _unit_scope_sql(kind, user, alias)
+    if key in _GRID_TEAM_KINDS:
+        from modules.grid.team import reads_team_audits_only
+        if reads_team_audits_only(user):
+            # An external auditor reads only the audits they are on the team of (owner decision D2).
+            column = (f"{alias}." if alias else "") + ("id" if key == ("grid", "audit") else "audit_id")
+            return (f"({unit_sql} AND {column} IN (SELECT audit_id FROM grid_audit_team WHERE user_id=%s))",
+                    [*unit_params, int(user["id"])])
+    return unit_sql, unit_params
+
+
+_GRID_TEAM_KINDS = (("grid", "audit"), ("grid", "control"), ("grid", "nc"))
+
+
+def _unit_scope_sql(kind: _Kind, user: dict, alias: str) -> tuple[str, list]:
     if not (kind.bu or kind.via_audit):
         return "(1 = 1)", []
     scope = bu_scope_ids(user)

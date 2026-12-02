@@ -322,6 +322,63 @@ def test_grid_first_signoff_backfill_runs_on_real_postgres(pg):
         db.close()
 
 
+def test_audit_team_backfill_review_and_external_scope_run_on_real_postgres(pg):
+    """The audit team table, its once-per-schema lead backfill, the one-step evidence review and the external auditor's
+    team scope behave on PostgreSQL as on SQLite (plans/2026-11-audit-workflow-improvements-plan.md, workstream A)."""
+    from modules.governance.entity_scope import entity_scope_sql
+    from modules.grid import data_service as ds
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        lead, owner, reviewer, outsider = (db.execute(
+            "INSERT INTO users (username, email, full_name, password_hash, is_active) "
+            "VALUES (%s, %s, %s, 'x', 1) RETURNING id", (n, f"{n}@example.test", n)).fetchone()[0]
+            for n in ("pg-lead", "pg-owner", "pg-reviewer", "pg-external"))
+        db.execute("INSERT INTO user_roles (user_id, role_key) VALUES (%s, 'external_auditor')", (outsider,))
+        old = db.execute("INSERT INTO grid_audits (name, lead_id) VALUES ('Older audit', %s) RETURNING id",
+                         (lead,)).fetchone()[0]
+        other = db.execute("INSERT INTO grid_audits (name) VALUES ('Other audit') RETURNING id").fetchone()[0]
+        db.execute("DELETE FROM settings WHERE key='grid.audit_team.backfill.v1'")
+        pg._backfill_grid_audit_team(db)
+        db.commit()
+        assert db.execute("SELECT team_role FROM grid_audit_team WHERE audit_id=%s AND user_id=%s",
+                          (old, lead)).fetchone()[0] == "lead"
+        db.execute("DELETE FROM grid_audit_team WHERE audit_id=%s", (old,))
+        pg._backfill_grid_audit_team(db)
+        db.commit()
+        assert db.execute("SELECT COUNT(*) FROM grid_audit_team WHERE audit_id=%s", (old,)).fetchone()[0] == 0
+
+        control = db.execute("INSERT INTO grid_controls (audit_id, name) VALUES (%s, 'Access') RETURNING id",
+                             (old,)).fetchone()[0]
+        file_id = db.execute(
+            "INSERT INTO grid_evidence_files (control_id, filename, original_name, file_path, uploaded_by) "
+            "VALUES (%s, 'f', 'Q3.pdf', 'vault://1', %s) RETURNING id", (control, owner)).fetchone()[0]
+        db.execute("INSERT INTO grid_audit_team (audit_id, user_id, team_role, added_at) "
+                   "VALUES (%s, %s, 'external', '2026-12-01 10:00:00')", (old, outsider))
+        db.commit()
+    finally:
+        db.close()
+
+    with pytest.raises(ds.ReviewRefused):
+        ds.review_evidence(file_id, "Approved", owner)
+    ds.review_evidence(file_id, "Rejected", reviewer, "Covers Q2")
+    applied, skipped = ds.bulk_approve_evidence([file_id], "Approved", owner)
+    assert (applied, skipped) == (0, 1), "the uploader is skipped inside the bulk savepoint"
+
+    db = pg.get_db_bypass_rls()
+    try:
+        assert db.execute("SELECT status FROM grid_evidence_files WHERE id=%s", (file_id,)).fetchone()[0] == "Rejected"
+        assert db.execute("SELECT comments FROM grid_approvals WHERE evidence_id=%s",
+                          (file_id,)).fetchone()[0] == "Covers Q2"
+        assert db.execute("SELECT COUNT(*) FROM notifications WHERE user_id=%s", (owner,)).fetchone()[0] == 1
+        user = {"id": outsider, "roles": ["external_auditor"], "is_super_admin": False, "business_unit_id": None}
+        sql, params = entity_scope_sql(("grid", "audit"), user, "a")
+        seen = {r[0] for r in db.execute(f"SELECT a.id FROM grid_audits a WHERE {sql}", params).fetchall()}
+        assert old in seen and other not in seen
+    finally:
+        db.close()
+
+
 def test_template_design_and_logo_library_run_on_real_postgres(pg, tmp_path):
     """The template design columns and the organization logo library exist after a fresh start, and adding, choosing
     and removing a logo behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md, D10, D11)."""

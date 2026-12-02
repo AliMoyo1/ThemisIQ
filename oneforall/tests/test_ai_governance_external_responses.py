@@ -77,11 +77,11 @@ def test_there_is_nothing_to_respond_with_until_a_decision_stands(system):
 
 
 def test_a_draft_says_the_decisions_own_outcome_and_conditions_and_names_nothing_internal(system):
-    approved_use(system, conditions=[{"text": "Review the output weekly", "due_date": "2026-12-01"}])
+    approved_use(system, conditions=[{"text": "Review the output weekly", "due_date": "2099-12-01"}])
     draft = drafted(system)
     assert draft["status"] == "draft" and draft["revision"] == 1
     assert draft["outcome"] == "approved_with_conditions" and draft["outcome_label"] == "Approved with conditions"
-    assert draft["conditions"] == [{"text": "Review the output weekly", "due_date": "2026-12-01"}]
+    assert draft["conditions"] == [{"text": "Review the output weekly", "due_date": "2099-12-01"}]
     assert draft["frozen"] is False and draft["preview"]["subject"]["name"] == "Ticket summarizer"
     text = json.dumps(draft["preview"])
     for internal in ("dpo_a", "owner_a", "rationale", "Fine with conditions", "tier", "manifest"):

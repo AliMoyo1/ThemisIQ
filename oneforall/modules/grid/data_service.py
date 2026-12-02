@@ -449,6 +449,8 @@ def create_audit(data):
                                (aid, title, dt.strftime("%Y-%m-%d"), "Pending"))
             except ValueError:
                 pass
+        from modules.grid.team import seed_lead
+        seed_lead(db, aid, data.get("lead_id"))
         db.commit()
         return aid
     finally:
@@ -489,6 +491,9 @@ def update_audit(aid, data):
         if fields:
             vals.append(aid)
             db.execute(f"UPDATE grid_audits SET {','.join(fields)} WHERE id=%s", vals)
+            if data.get("lead_id"):
+                from modules.grid.team import seed_lead
+                seed_lead(db, aid, data["lead_id"])
             db.commit()
     finally:
         db.close()
@@ -1062,14 +1067,53 @@ def get_evidence_file(eid):
     finally:
         db.close()
 
-def approve_evidence(eid, status, approved_by):
+class ReviewRefused(ValueError):
+    """An evidence review the rules refuse; the message is safe to show."""
+
+
+def _review(db, eid, status, reviewer_id, reason=None, approval_id=None) -> int:
+    """Record one review decision in the caller's transaction and return the control id.
+
+    status is 'Approved' or 'Rejected' (the routes check it); the uploader never reviews their own file (the same rule
+    as the Vault proof model); the audit must not be locked. A rejection keeps its reason in the approval history and
+    tells the uploader."""
+    if status not in ("Approved", "Rejected"):
+        raise ReviewRefused("Choose Approved or Rejected")
+    row = db.execute(
+        "SELECT f.control_id, f.uploaded_by, f.original_name, c.audit_id FROM grid_evidence_files f "
+        "JOIN grid_controls c ON c.id=f.control_id WHERE f.id=%s", (eid,)).fetchone()
+    if row is None:
+        raise LookupError("Evidence file not found")
+    _assert_not_locked(row["audit_id"], db)
+    if row["uploaded_by"] is not None and row["uploaded_by"] == reviewer_id:
+        raise ReviewRefused("You added this file, so someone else on the audit team must review it.")
+    db.execute("UPDATE grid_evidence_files SET status=%s, approved_by=%s, approved_at=CURRENT_TIMESTAMP WHERE id=%s",
+               (status, reviewer_id, eid))
+    if approval_id is not None:
+        db.execute("UPDATE grid_approvals SET status=%s, comments=%s, decided_at=CURRENT_TIMESTAMP WHERE id=%s",
+                   (status.lower(), reason, approval_id))
+    elif reason:
+        stage = db.execute("SELECT COALESCE(MAX(stage),0) FROM grid_approvals WHERE evidence_id=%s",
+                           (eid,)).fetchone()[0]
+        db.execute("INSERT INTO grid_approvals (evidence_id, stage, approver_id, status, comments, decided_at) "
+                   "VALUES (%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)", (eid, stage + 1, reviewer_id, status.lower(), reason))
+    if status == "Rejected" and row["uploaded_by"]:
+        db.execute("INSERT INTO notifications (user_id, module, title, message, link) VALUES (%s,%s,%s,%s,%s)",
+                   (row["uploaded_by"], "grid", "Evidence returned to you",
+                    f"{row['original_name'] or 'A file you added'} was rejected: {reason}"[:500],
+                    "/grid/evidence"))
+    _auto_status_control(db, row["control_id"], commit=False)
+    return row["control_id"]
+
+
+def review_evidence(eid, status, reviewer_id, reason=None):
     db = get_db()
     try:
-        db.execute("UPDATE grid_evidence_files SET status=%s, approved_by=%s, approved_at=CURRENT_TIMESTAMP WHERE id=%s", (status, approved_by, eid))
+        _review(db, eid, status, reviewer_id, reason)
         db.commit()
-        ef = _dict(db.execute("SELECT control_id FROM grid_evidence_files WHERE id=%s", (eid,)).fetchone())
-        if ef:
-            _auto_status_control(db, ef["control_id"])
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1277,32 +1321,22 @@ def update_nc(ncid, data, bu_scope=None):
         row = db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s", (ncid,)).fetchone()
         if row:
             _assert_not_locked(row[0], db)
+        # The stage (cap_status, the legacy open/closed status, who verified) is never edited here: it moves only
+        # through its own steps (advance, revert, the management decision, the owner's answer), so a plain edit cannot
+        # approve or close a finding past the decision that step requires.
         fields, vals = [], []
-        for col in ("title", "description", "severity", "status", "assigned_to",
+        for col in ("title", "description", "severity", "assigned_to",
                      "root_cause", "corrective_action", "preventive_action",
-                     "due_date", "target_date", "cap_status",
-                     "verification_notes", "verified_by",
+                     "due_date", "target_date",
+                     "verification_notes",
                      "response_deadline", "effectiveness_review"):
             if col not in data:
                 continue
             val = data[col]
-            if col == "status" and val not in _NC_STATUSES:
-                continue
-            if col == "cap_status" and val not in set(_CAP_STATUSES):
-                continue
             if col == "severity" and val not in _NC_SEVERITIES:
                 continue
             fields.append(f"{col}=%s")
             vals.append(val)
-        # Auto-set timestamps based on cap_status transitions
-        cap = data.get("cap_status")
-        if cap == "Closed" and "closed_at" not in data:
-            fields.append("closed_at=CURRENT_TIMESTAMP")
-        if cap == "Verification" and data.get("verified_by"):
-            fields.append("verified_at=CURRENT_TIMESTAMP")
-        # Legacy: also close if status=closed
-        if data.get("status") == "closed" and "closed_at" not in data:
-            fields.append("closed_at=CURRENT_TIMESTAMP")
         if fields:
             vals.append(ncid)
             db.execute(
@@ -1323,6 +1357,8 @@ def advance_cap_status(ncid, user_id=None):
         ).fetchone()
         if not row:
             return None
+        _assert_not_locked(db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s",
+                                      (ncid,)).fetchone()[0], db)
         current = row[0] or "Open"
         try:
             idx = _CAP_STATUSES.index(current)
@@ -1330,6 +1366,8 @@ def advance_cap_status(ncid, user_id=None):
             idx = 0
         if idx >= len(_CAP_STATUSES) - 1:
             return current  # already at Closed
+        if current == "CAP Submitted":
+            raise FindingRefused("A submitted plan moves on only through the management decision (approve or reject).")
         next_status = _CAP_STATUSES[idx + 1]
         sets = "cap_status=%s"
         params = [next_status]
@@ -1356,6 +1394,8 @@ def revert_cap_status(ncid):
         ).fetchone()
         if not row:
             return None
+        _assert_not_locked(db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s",
+                                      (ncid,)).fetchone()[0], db)
         current = row[0] or "Open"
         try:
             idx = _CAP_STATUSES.index(current)
@@ -1394,6 +1434,10 @@ def submit_mgmt_response(ncid, user_id, status, response_text=None, response_dea
         ).fetchone()
         if not row:
             return None
+        _assert_not_locked(db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s",
+                                      (ncid,)).fetchone()[0], db)
+        if (row[0] or "Open") != "CAP Submitted":
+            raise FindingRefused("Only a submitted plan takes a management decision.")
         sets = (
             "mgmt_response_status=%s, mgmt_response_by=%s, "
             "mgmt_response_at=CURRENT_TIMESTAMP"
@@ -1421,6 +1465,78 @@ def submit_mgmt_response(ncid, user_id, status, response_text=None, response_dea
             "SELECT cap_status FROM grid_non_conformances WHERE id=%s", (ncid,)
         ).fetchone()
         return new[0] if new else None
+    finally:
+        db.close()
+
+
+class FindingRefused(ValueError):
+    """A change to a finding that its stage does not allow; the message is safe to show."""
+
+
+OWNER_FINDING_FIELDS = ("root_cause", "corrective_action", "preventive_action")
+_OWNER_EDITABLE = ("Open", "RCA")
+
+
+def list_my_findings(user_id):
+    """The findings assigned to this person, with what they need to answer them, and nothing else of the audit."""
+    db = get_db()
+    try:
+        return _dicts(db.execute(
+            "SELECT nc.id, nc.title, nc.description, nc.severity, nc.cap_status, nc.due_date, "
+            "nc.root_cause, nc.corrective_action, nc.preventive_action, "
+            "nc.mgmt_response_status, nc.mgmt_response, a.name AS audit_name, a.is_locked, "
+            "c.control_id AS ctrl_ref, c.name AS control_name "
+            "FROM grid_non_conformances nc JOIN grid_audits a ON a.id=nc.audit_id "
+            "LEFT JOIN grid_controls c ON c.id=nc.control_id "
+            "WHERE nc.assigned_to=%s AND COALESCE(nc.cap_status,'Open')<>'Closed' "
+            "ORDER BY nc.due_date IS NULL, nc.due_date, nc.id", (user_id,)).fetchall())
+    finally:
+        db.close()
+
+
+def answer_my_finding(ncid, user_id, answers, action):
+    """The assignee writes the root cause and plan (while Open or RCA), submits the plan for the management decision,
+    or, once the plan is approved, says the work is done so the audit team can verify it. Returns the stage."""
+    answers = {k: v for k, v in answers.items() if k in OWNER_FINDING_FIELDS}
+    db = get_db()
+    try:
+        nc = db.execute(
+            "SELECT nc.audit_id, nc.assigned_to, nc.cap_status, nc.title, nc.root_cause, nc.corrective_action, "
+            "a.lead_id FROM grid_non_conformances nc JOIN grid_audits a ON a.id=nc.audit_id WHERE nc.id=%s",
+            (ncid,)).fetchone()
+        if nc is None or nc["assigned_to"] != user_id:
+            raise LookupError("Finding not found")
+        _assert_not_locked(nc["audit_id"], db)
+        stage = nc["cap_status"] or "Open"
+        if answers and stage not in _OWNER_EDITABLE:
+            raise FindingRefused("The plan was already submitted. Ask the audit team to return it if it must change.")
+        new_stage = "RCA" if answers and stage == "Open" else stage
+        notice = None
+        if action == "submit":
+            if stage not in _OWNER_EDITABLE:
+                raise FindingRefused("Only a plan that has not been submitted yet can be submitted.")
+            merged = {k: answers.get(k, nc[k]) for k in ("root_cause", "corrective_action")}
+            if not (merged["root_cause"] or "").strip() or not (merged["corrective_action"] or "").strip():
+                raise FindingRefused("Write the root cause and the corrective action before submitting.")
+            new_stage = "CAP Submitted"
+            notice = ("Corrective action plan submitted", "is waiting for the management decision")
+        elif action == "implemented":
+            if stage not in ("Approved", "Implementation"):
+                raise FindingRefused("Only an approved plan can be marked as done.")
+            new_stage = "Verification"
+            notice = ("Corrective action ready for verification", "is ready for the audit team to verify")
+        sets = [f"{k}=%s" for k in answers] + ["cap_status=%s"]
+        db.execute(f"UPDATE grid_non_conformances SET {','.join(sets)} WHERE id=%s",
+                   (*answers.values(), new_stage, ncid))
+        if notice and nc["lead_id"] and nc["lead_id"] != user_id:
+            db.execute("INSERT INTO notifications (user_id, module, title, message, link) VALUES (%s,%s,%s,%s,%s)",
+                       (nc["lead_id"], "grid", notice[0], f"{nc['title'] or 'A finding'} {notice[1]}."[:500],
+                        "/grid/findings"))
+        db.commit()
+        return new_stage
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1622,7 +1738,7 @@ def create_vendor_assessment(vid, data):
         db.close()
 
 
-def bulk_approve_evidence(eids, status, approved_by, bu_scope=None):
+def bulk_approve_evidence(eids, status, approved_by, bu_scope=None, reason=None, may_review=None):
     """Approve or reject multiple evidence files at once.
 
     PLAN-36 P06 discovery found this took the posted id list on trust with
@@ -1635,33 +1751,40 @@ def bulk_approve_evidence(eids, status, approved_by, bu_scope=None):
     always valid). Silently skips (never applies) an out-of-scope id
     rather than raising, since this is a bulk operation over a
     caller-controlled list -- the caller only learns the true count
-    applied."""
+    applied.
+
+    Each file goes through the same review rules as a single one (_review): a file the caller uploaded, a file of a
+    locked audit, or (through may_review) a file of an audit the caller is not on the team of is skipped. Returns
+    (applied, skipped)."""
     db = get_db()
     try:
-        control_ids = set()
-        applied = 0
+        applied = skipped = 0
         for eid in eids:
-            if bu_scope is not None:
-                row = db.execute(
-                    "SELECT a.business_unit_id FROM grid_evidence_files ef "
-                    "JOIN grid_controls c ON ef.control_id = c.id "
-                    "JOIN grid_audits a ON c.audit_id = a.id WHERE ef.id=%s",
-                    (eid,),
-                ).fetchone()
-                if not row or (row["business_unit_id"] is not None and row["business_unit_id"] not in bu_scope):
-                    continue
-            db.execute(
-                "UPDATE grid_evidence_files SET status=%s, approved_by=%s, approved_at=CURRENT_TIMESTAMP WHERE id=%s",
-                (status, approved_by, eid),
-            )
-            applied += 1
-            ef = db.execute("SELECT control_id FROM grid_evidence_files WHERE id=%s", (eid,)).fetchone()
-            if ef:
-                control_ids.add(ef[0])
+            row = db.execute(
+                "SELECT a.id AS audit_id, a.business_unit_id FROM grid_evidence_files ef "
+                "JOIN grid_controls c ON ef.control_id = c.id "
+                "JOIN grid_audits a ON c.audit_id = a.id WHERE ef.id=%s",
+                (eid,),
+            ).fetchone()
+            if not row or (bu_scope is not None and row["business_unit_id"] is not None
+                           and row["business_unit_id"] not in bu_scope) \
+                    or (may_review is not None and not may_review(row["audit_id"])):
+                skipped += 1
+                continue
+            db.execute("SAVEPOINT grid_bulk_review")
+            try:
+                _review(db, eid, status, approved_by, reason)
+            except (ReviewRefused, ValueError):
+                db.execute("ROLLBACK TO SAVEPOINT grid_bulk_review")
+                skipped += 1
+            else:
+                applied += 1
+            db.execute("RELEASE SAVEPOINT grid_bulk_review")
         db.commit()
-        for cid in control_ids:
-            _auto_status_control(db, cid)
-        return applied
+        return applied, skipped
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1859,14 +1982,18 @@ def request_approval(evidence_id, approver_id):
     finally:
         db.close()
 
-def decide_approval(approval_id, status, comments=None):
+def decide_approval(approval_id, status, comments, reviewer_id):
+    """Decide a staged approval: the same rules and the same transaction as a direct review."""
     db = get_db()
     try:
-        db.execute("UPDATE grid_approvals SET status=%s, comments=%s, decided_at=CURRENT_TIMESTAMP WHERE id=%s", (status, comments, approval_id))
+        row = db.execute("SELECT evidence_id FROM grid_approvals WHERE id=%s", (approval_id,)).fetchone()
+        if row is None:
+            raise LookupError("Approval not found")
+        _review(db, row["evidence_id"], status, reviewer_id, comments, approval_id=approval_id)
         db.commit()
-        row = _dict(db.execute("SELECT evidence_id FROM grid_approvals WHERE id=%s", (approval_id,)).fetchone())
-        if row and status == "approved":
-            approve_evidence(row["evidence_id"], "Approved", None)
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -2210,6 +2337,8 @@ def create_followup_audit(parent_audit_id, data):
                             (new_aid, fw_id, c[0], c[1], c[2], c[3] or "Medium"),
                         )
 
+        from modules.grid.team import seed_lead
+        seed_lead(db, new_aid, lead_id)
         db.commit()
         return new_aid
     finally:
@@ -2458,6 +2587,14 @@ def sign_off_audit(audit_id, user_id, role, comment=None):
         return None
     db = get_db()
     try:
+        # A locked audit's signatures stand until an Audit Lead revokes one or unlocks it.
+        _assert_not_locked(audit_id, db)
+        # Nor does one person's signature get replaced by another's: it is revoked first, by an Audit Lead.
+        held = db.execute("SELECT user_id FROM grid_audit_signoffs WHERE audit_id=%s AND role=%s",
+                          (audit_id, role)).fetchone()
+        if held and held["user_id"] != user_id:
+            raise SignoffConflict(f"Someone else already signed as {role}. An Audit Lead revokes that signature "
+                                  "before anyone else signs.")
         # Reviewer cannot sign until lead has signed
         if role == "reviewer":
             lead = db.execute(
@@ -2563,8 +2700,9 @@ def unlock_audit(audit_id):
 # Audit program dashboard data
 # ═════════════════════════════════════════════════════════════════════════════
 
-def get_program_dashboard(bu_scope=None):
-    """Multi-audit posture, findings, and trends within the caller's BU scope."""
+def get_program_dashboard(bu_scope=None, audit_ids=None):
+    """Multi-audit posture, findings, and trends within the caller's BU scope (and, for an external auditor, only
+    the audits in audit_ids)."""
     db = get_db()
     try:
         scope_sql = "1=1"
@@ -2576,6 +2714,10 @@ def get_program_dashboard(bu_scope=None):
                 scope_params = list(bu_scope)
             else:
                 scope_sql = "a.business_unit_id IS NULL"
+        if audit_ids is not None:
+            ids = sorted(int(i) for i in audit_ids)
+            scope_sql += f" AND a.id IN ({','.join(['%s'] * len(ids))})" if ids else " AND 1=0"
+            scope_params += ids
 
         audits = _dicts(db.execute(f"""
             SELECT a.id, a.name, a.status, a.audit_date, a.is_locked,
