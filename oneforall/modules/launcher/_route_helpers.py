@@ -25,7 +25,7 @@ from core.middleware import (
 # Backward compat alias
 record_login_attempt = record_failed_login
 from core.rbac import (
-    user_modules, has_capability, ROLE_LABELS, user_capabilities,
+    user_modules, has_capability, ROLE_LABELS, user_capabilities, role_combination_error,
     ALL_ROLES, ROLE_DESCRIPTIONS, ROLE_CHIP_TONE, EMPLOYEE,
 )
 from core.shell_context import shell_ctx
@@ -148,7 +148,8 @@ def _render_admin_users(request, user, flash=None):
                 "SELECT role_key FROM user_roles WHERE user_id=%s ORDER BY role_key",
                 (u["id"],),
             ).fetchall()
-            rows.append({**dict(u), "role_keys": [r[0] for r in role_rows]})
+            role_keys = [r[0] for r in role_rows]
+            rows.append({**dict(u), "role_keys": role_keys, "role_conflict": role_combination_error(role_keys)})
 
         # {bu_id: parent BU name or None} -- used to show each SBU's parent
         # company context in the People-management grouping below.

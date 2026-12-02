@@ -754,6 +754,12 @@
         '</div>'+
       '</div>'+
 
+      /* ── Audit team ── */
+      '<div class="card">'+
+        '<div class="card-header"><div class="card-title">Audit team</div></div>'+
+        '<div id="auditTeamPanel" class="grid-team"></div>'+
+      '</div>'+
+
       /* ── Controls list ── */
       '<div class="card"><div class="card-header"><div class="card-title">Controls ('+total+')</div>'+
       '<div data-s="sca6f5db" data-sd="flex">'+
@@ -787,6 +793,7 @@
     // Load lineage ribbon and sign-offs asynchronously
     loadAuditLineage(id);
     loadSignoffs(id, audit.is_locked);
+    loadAuditTeam(id, audit.is_locked);
   }
 
   window.saveAuditField=async function(aid,field,value){
@@ -836,6 +843,64 @@
       if(typeof showToast==='function')showToast('Failed to update status','error');
     }
   };
+
+  /* ── Audit team (audit workflow plan, A2) ── */
+  async function loadAuditTeam(auditId,isLocked){
+    var panel=document.getElementById('auditTeamPanel');
+    if(!panel)return;
+    var data=await api('/grid/api/audits/'+auditId+'/team');
+    panel.replaceChildren();
+    if(!data){panel.append(_teamEl('p','The team could not be loaded.','grid-team-muted'));return;}
+    var intro=_teamEl('p','Auditors work on the audits they are on; external auditors read only these audits. Audit Leads keep access to every audit in their unit.','grid-team-muted');
+    panel.append(intro);
+    var list=_teamEl('ul','','grid-team-list');
+    (data.members||[]).forEach(function(m){
+      var li=_teamEl('li','','grid-team-row');
+      li.append(_teamEl('span',m.full_name,'grid-team-name'),_teamEl('span',m.team_role_label,'grid-team-role'));
+      if(data.can_manage&&!isLocked){
+        var rm=_teamEl('button','Remove','btn btn-secondary grid-team-btn');
+        rm.type='button';
+        rm.addEventListener('click',async function(){
+          if(!confirm('Take '+m.full_name+' off this audit\'s team?'))return;
+          await _teamCall('/grid/api/audits/'+auditId+'/team/'+m.user_id,{method:'DELETE'},'Removed from the team');
+          loadAuditTeam(auditId,isLocked);
+        });
+        li.append(rm);
+      }
+      list.append(li);
+    });
+    if(!(data.members||[]).length)list.append(_teamEl('li','Nobody is on this audit\'s team yet.','grid-team-muted'));
+    panel.append(list);
+    if(!data.can_manage||isLocked)return;
+    var people=await api('/grid/api/audits/'+auditId+'/team/candidates')||[];
+    var form=_teamEl('form','','grid-team-add');
+    var sel=document.createElement('select');
+    sel.setAttribute('aria-label','Person to add to the audit team');
+    var first=document.createElement('option');first.value='';first.textContent=people.length?'Add a person…':'Nobody else holds an audit role in this unit';
+    sel.append(first);
+    people.forEach(function(p){
+      var o=document.createElement('option');
+      o.value=p.user_id+':'+p.team_role;o.textContent=p.full_name+' · '+p.team_role_label;
+      sel.append(o);
+    });
+    var add=_teamEl('button','Add to team','btn btn-primary grid-team-btn');add.type='submit';
+    form.append(sel,add);
+    form.addEventListener('submit',async function(e){
+      e.preventDefault();
+      if(!sel.value)return;
+      var parts=sel.value.split(':');
+      await _teamCall('/grid/api/audits/'+auditId+'/team',{method:'POST',body:{user_id:Number(parts[0]),team_role:parts[1]}},'Added to the team');
+      loadAuditTeam(auditId,isLocked);
+    });
+    panel.append(form);
+  }
+  function _teamEl(tag,text,cls){var n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;}
+  async function _teamCall(url,opts,done){
+    try{
+      await ApiClient.request(url,{method:opts.method,body:opts.body,actionId:url});
+      if(typeof showToast==='function')showToast(done,'success');
+    }catch(e){if(typeof showToast==='function')showToast((e&&(e.detail||e.message))||'That did not work','error',8000);}
+  }
 
   /* ── Sign-off workflow ── */
   async function loadSignoffs(auditId, isLocked){
@@ -1380,7 +1445,6 @@
     panel.id='ncDetailPanel';
 
     var sevOpts=['minor','major','critical'];
-    var statusOpts=['open','closed'];
 
     panel.innerHTML=
       '<div class="nc-panel-header">'+
@@ -1422,10 +1486,6 @@
             '<div class="nc-form-group"><label>Severity</label>'+
               '<select id="ncFldSeverity" data-grid-change="saveNCField('+ncid+',\'severity\',this.value)">'+
               sevOpts.map(function(s){return '<option'+(nc.severity===s?' selected':'')+'>'+s+'</option>';}).join('')+
-              '</select></div>'+
-            '<div class="nc-form-group"><label>Status</label>'+
-              '<select id="ncFldStatus" data-grid-change="saveNCField('+ncid+',\'status\',this.value)">'+
-              statusOpts.map(function(s){return '<option'+(nc.status===s?' selected':'')+'>'+s+'</option>';}).join('')+
               '</select></div>'+
             '<div class="nc-form-group"><label>Assigned To</label>'+
               '<select id="ncFldAssigned" data-grid-change="saveNCField('+ncid+',\'assigned_to\',this.value?parseInt(this.value):null)">'+
@@ -1523,7 +1583,9 @@
               '<div data-s="sf045bbe">'+esc(nc.mgmt_response)+'</div>'+
               (nc.mgmt_response_by_name?'<div data-s="sea04831">By '+esc(nc.mgmt_response_by_name)+' on '+fmtDate(nc.mgmt_response_at)+'</div>':'')+
             '</div>':'')+
-          /* Approve / Reject form — show when CAP is at 'CAP Submitted' or later (and not yet decided, or allow re-decision) */
+          /* Approve / Reject form: only a submitted plan takes a decision (the server refuses any other stage) */
+          (nc.cap_status!=='CAP Submitted'?
+            '<div class="nc-form-group full-width" data-s="sda12f28">The decision opens once the plan is submitted.</div>':
           '<div id="ncMgmtForm">'+
             '<div class="nc-form-group full-width" data-s="sda12f28">'+
               '<label>Response Comment</label>'+
@@ -1541,7 +1603,7 @@
                 '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="scb96a6c"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'+
                 'Reject CAP</button>'+
             '</div>'+
-          '</div>'+
+          '</div>')+
         '</div>'+
 
         /* Effectiveness Review */
@@ -2915,7 +2977,7 @@
       );
       return;
     }
-    var res=await api('/grid/api/evidence/file/'+eid+'/approve','PUT',{status:status});
+    var res=await _reviewEvidence(eid,{status:status});
     if(res&&res.ok){
       if(typeof showToast==='function')showToast('Evidence '+status.toLowerCase(),'success');
       var ctrl=await api('/grid/api/controls/'+cid);
@@ -2926,20 +2988,24 @@
     }
   };
 
+  /* A review refused by the server (for example the uploader reviewing their own file) shows its reason. */
+  async function _reviewEvidence(eid,body){
+    try{
+      return await ApiClient.request('/grid/api/evidence/file/'+eid+'/approve',{method:'PUT',body:body,actionId:'review-'+eid});
+    }catch(e){
+      if(typeof showToast==='function')showToast((e&&(e.detail||e.message))||'Review failed','error',8000);
+      return null;
+    }
+  }
+
   window.submitRejectEvidence=async function(e,eid,cid){
     e.preventDefault();
     var f=e.target;
     var comments=(f.comments.value||'').trim();
-    /* First create an approval record with rejection, then mark the file */
-    await api('/grid/api/approvals/'+eid,'POST',{});
-    var approvals=await api('/grid/api/approvals/'+eid);
-    // The newest staged approval (the list can also end with a direct decision, which has no id).
-    var staged=(approvals||[]).filter(function(a){return a.id;});
-    if(staged.length){
-      var last=staged[staged.length-1];
-      await api('/grid/api/approvals/'+last.id+'/decide','PUT',{status:'rejected',comments:comments});
-    }
-    await api('/grid/api/evidence/file/'+eid+'/approve','PUT',{status:'Rejected'});
+    if(!comments){if(typeof showToast==='function')showToast('Say why the file is rejected','error');return false;}
+    /* One call: the reason is kept in the approval history and sent to the person who uploaded the file. */
+    var res=await _reviewEvidence(eid,{status:'Rejected',comment:comments});
+    if(!res||!res.ok)return false;
     closeModal();
     if(typeof showToast==='function')showToast('Evidence rejected','success');
     var ctrl=await api('/grid/api/controls/'+cid);
@@ -3438,10 +3504,16 @@
   }
   window.bulkApproveSelected=async function(status){
     if(!_evSelectedIds.length)return;
-    if(!confirm(status+' '+_evSelectedIds.length+' evidence file(s)?'))return;
-    var res=await api('/grid/api/evidence/bulk-approve','PUT',{ids:_evSelectedIds,status:status});
+    var body={ids:_evSelectedIds,status:status};
+    if(status==='Rejected'){
+      var reason=(prompt('Why are these '+_evSelectedIds.length+' file(s) rejected? The people who uploaded them will see this.')||'').trim();
+      if(!reason)return;
+      body.comment=reason;
+    }else if(!confirm(status+' '+_evSelectedIds.length+' evidence file(s)?'))return;
+    var res=await api('/grid/api/evidence/bulk-approve','PUT',body);
     if(res&&res.ok){
-      if(typeof showToast==='function')showToast(res.count+' files '+status.toLowerCase(),'success');
+      var note=res.skipped?(' · '+res.skipped+' skipped (your own uploads, locked audits or audits you are not on the team of)'):'';
+      if(typeof showToast==='function')showToast(res.count+' files '+status.toLowerCase()+note,'success',8000);
       loadEvidencePage();
     }
   };

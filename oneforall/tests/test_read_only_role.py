@@ -133,6 +133,10 @@ def test_an_external_auditor_is_refused_by_the_rule_before_any_aria_write_runs(a
 
 def test_an_external_auditor_comments_on_an_audit_control_in_their_scope(app_as):
     w = app_as
+    off_team = w.call("post", f"/grid/api/controls/{w.control}/comments", "auditor_a", json={"content": "x"})
+    assert off_team.status_code == 404, "an external auditor reads only the audits they are on the team of (D2)"
+    _insert(w.db, "grid_audit_team", audit_id=w.rec[("audit", "A")], user_id=50, team_role="external",
+            added_at="2026-12-01 10:00:00")
     made = w.call("post", f"/grid/api/controls/{w.control}/comments", "auditor_a", json={"content": "Sample of 5 seen."})
     assert made.status_code == 201, made.text
     assert _count(w.db, "grid_control_comments", "content = 'Sample of 5 seen.'") == 1

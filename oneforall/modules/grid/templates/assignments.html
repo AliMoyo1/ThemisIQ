@@ -37,6 +37,11 @@
     <h2>For you to answer</h2>
     <div id="gaAnswer"></div>
   </section>
+  <section class="ga-panel" id="gaFindingsPanel" hidden>
+    <h2>Findings assigned to you</h2>
+    <p class="ga-muted">Write why it happened and what you will do, then submit the plan for the management decision. Once the plan is approved and the work is done, say so and the audit team will check it.</p>
+    <div id="gaFindings"></div>
+  </section>
   <section class="ga-panel" id="gaReviewPanel" hidden>
     <h2>Waiting for your review</h2>
     <div id="gaReview"></div>
@@ -73,4 +78,5 @@
   </section>
 </main>
 <script src="/static/js/grid_assignments.js?v=1" defer></script>
+<script src="/static/js/grid_my_findings.js?v=1" defer></script>
 {% endblock %}

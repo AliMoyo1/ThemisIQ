@@ -4552,6 +4552,21 @@ CREATE TABLE IF NOT EXISTS grid_assignment_events (
 );
 CREATE INDEX IF NOT EXISTS idx_grid_assignment_events ON grid_assignment_events(assignment_id, id);
 
+-- ── GRID: the team of one audit (audit workflow plan, A2) ──────────────────
+-- Who works on an audit. An internal auditor works only on the audits they are on (or on a control assigned to them);
+-- an external auditor reads only the audits they are on. An Audit Lead keeps unit-wide rights. The audit's lead_id
+-- is added as the lead when the audit is created, and once per schema for older audits.
+CREATE TABLE IF NOT EXISTS grid_audit_team (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    audit_id         INTEGER NOT NULL REFERENCES grid_audits(id) ON DELETE CASCADE,
+    user_id          INTEGER NOT NULL REFERENCES users(id),
+    team_role        TEXT NOT NULL CHECK(team_role IN ('lead','auditor','external')),
+    added_by         INTEGER REFERENCES users(id),
+    added_at         TEXT NOT NULL,
+    UNIQUE(audit_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_grid_audit_team_user ON grid_audit_team(user_id, audit_id);
+
 -- ── GRID: Reusing an earlier audit (plan 25, CISO 02) ──────────────────
 -- An audit lead applies reviewed answers and current proof from an earlier audit to this one, as suggestions the
 -- target still reviews. A decision keeps who, when, both snapshots and what it created, so it can be undone while
@@ -7658,6 +7673,27 @@ def _backfill_evidence_owner(conn) -> None:
         logging.getLogger("oneforall.migrations").info("Named the uploader as owner of %s evidence item(s).", moved)
 
 
+_GRID_TEAM_KEY = "grid.audit_team.backfill.v1"
+
+
+def _backfill_grid_audit_team(conn) -> None:
+    """Put each existing audit's lead on its team. Runs ONCE per schema (a marker row in `settings`), so a lead taken
+    off a team later is never put back at the next start."""
+    import logging
+    from core.best_effort import attempt
+    if conn.execute("SELECT 1 FROM settings WHERE key = %s", (_GRID_TEAM_KEY,)).fetchone():
+        return
+    with attempt(conn, "backfill of audit leads onto GRID audit teams"):
+        added = conn.execute(
+            "INSERT INTO grid_audit_team (audit_id, user_id, team_role, added_by, added_at) "
+            "SELECT a.id, a.lead_id, 'lead', NULL, CAST(CURRENT_TIMESTAMP AS TEXT) FROM grid_audits a "
+            "JOIN users u ON u.id = a.lead_id WHERE a.lead_id IS NOT NULL "
+            "ON CONFLICT (audit_id, user_id) DO NOTHING").rowcount
+        conn.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
+                     (_GRID_TEAM_KEY, "done"))
+        logging.getLogger("oneforall.migrations").info("Put %s audit lead(s) on their audit team.", added)
+
+
 class RequiredTenantMigrationError(RuntimeError):
     """A tenant cannot safely serve requests until this migration succeeds."""
 
@@ -7737,6 +7773,7 @@ def _run_sqlite_alters(conn):
     _backfill_board_pack_business_units(conn)
     _backfill_owner_units(conn)
     _backfill_evidence_owner(conn)
+    _backfill_grid_audit_team(conn)
     conn.commit()
 
     # ── Create indexes that depend on migrated columns ──
@@ -9246,6 +9283,7 @@ def _run_pg_alters(conn) -> None:
         pass
     _backfill_owner_units(conn)
     _backfill_evidence_owner(conn)
+    _backfill_grid_audit_team(conn)
     conn.commit()
     # PLAN-35: correctness constraints on version-keyed evidence columns that
     # were just added above. _run_sqlite_alters' _POST_MIGRATION_INDEXES has
