@@ -207,6 +207,9 @@ CAPABILITIES: dict[str, set[str]] = {
     "grid.finding.verify":        {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
     "grid.finding.mgmt_decide":   {SUPER_ADMIN, AUDIT_LEAD, COMPLIANCE_MGR},
     "grid.finding.respond":       set(ALL_ROLES) - {EXTERNAL_AUDITOR},
+    # Discussing a finding (B2): whoever may read it, an external auditor included; the route checks the audit's unit
+    # and team, and refuses once the audit is locked.
+    "grid.finding.comment":       {SUPER_ADMIN, AUDIT_LEAD, AUDITOR, EXTERNAL_AUDITOR, COMPLIANCE_MGR},
     # The second signature on an audit (A4): a different person from the lead signer, on the audit team.
     "grid.audit.review_signoff":  {SUPER_ADMIN, AUDIT_LEAD, AUDITOR},
     # Saved audit reports: reading and downloading. Generating and deleting stay with grid.ai.report. An external
@@ -436,8 +439,9 @@ _READ_ONLY_WRITES = tuple((method, re.compile(pattern)) for method, pattern in (
     # reading: the platform guide, Ask ARIA and its rating, and the Vault's question search
     ("POST", r"/api/trainer/ask"), ("POST", r"/aria/api/ask"), ("POST", r"/aria/api/ask/feedback"),
     ("POST", r"/evidence/api/find"),
-    # comments: questions in an auditor room, comments on an audit control
+    # comments: questions in an auditor room, comments on an audit control or on a finding
     ("POST", r"/governance/api/group/rooms/\d+/messages"), ("POST", r"/grid/api/controls/\d+/comments"),
+    ("POST", r"/grid/api/ncs/\d+/comments"),
 ))
 
 

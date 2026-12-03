@@ -556,7 +556,8 @@ def delete_audit(aid):
             db.execute("DELETE FROM grid_control_mappings WHERE source_control_id=%s OR target_control_id=%s", (cid, cid))
         db.execute("DELETE FROM grid_controls WHERE audit_id=%s", (aid,))
         db.execute("DELETE FROM grid_timeline WHERE audit_id=%s", (aid,))
-        db.execute("DELETE FROM grid_nc_evidence WHERE nc_id IN (SELECT id FROM grid_non_conformances WHERE audit_id=%s)", (aid,))
+        for child in ("grid_nc_evidence", "grid_nc_events", "grid_nc_comments"):
+            db.execute(f"DELETE FROM {child} WHERE nc_id IN (SELECT id FROM grid_non_conformances WHERE audit_id=%s)", (aid,))
         db.execute("DELETE FROM grid_non_conformances WHERE audit_id=%s", (aid,))
         db.execute("DELETE FROM grid_reminders WHERE audit_id=%s", (aid,))
         db.execute("DELETE FROM grid_share_links WHERE audit_id=%s", (aid,))
@@ -658,13 +659,15 @@ def update_control(cid, data):
     db = get_db()
     try:
         # Check if parent audit is locked
-        row = db.execute("SELECT audit_id FROM grid_controls WHERE id=%s", (cid,)).fetchone()
+        row = db.execute("SELECT audit_id, status FROM grid_controls WHERE id=%s", (cid,)).fetchone()
         if row:
             _assert_not_locked(row[0], db)
         fields, vals = [], []
         for col in ("status", "assignee_id", "due_date", "notes", "name", "description", "risk_level", "control_id"):
             if col in data:
                 fields.append(f"{col}=%s"); vals.append(data[col])
+        if row and "status" in data and (data["status"] or "") != (row["status"] or ""):
+            fields.append("status_changed_at=%s"); vals.append(_now_text())
         if fields:
             vals.append(cid)
             db.execute(f"UPDATE grid_controls SET {','.join(fields)} WHERE id=%s", vals)
@@ -672,6 +675,12 @@ def update_control(cid, data):
         _auto_status_control(db, cid, data.get("status"))
     finally:
         db.close()
+
+def _set_control_status(db, cid, status):
+    """The automatic status change after a file is added or reviewed, with the time it changed (C1)."""
+    db.execute("UPDATE grid_controls SET status=%s, status_changed_at=%s WHERE id=%s AND status != %s",
+               (status, _now_text(), cid, status))
+
 
 def _auto_status_control(db, cid, explicit_status=None, *, commit=True):
     """Auto-progress a control's status based on evidence state.
@@ -705,21 +714,21 @@ def _auto_status_control(db, cid, explicit_status=None, *, commit=True):
             (cid,),
         ).fetchone()[0]
         if items_with_approval >= items_required:
-            db.execute("UPDATE grid_controls SET status='Complete' WHERE id=%s AND status != 'Complete'", (cid,))
+            _set_control_status(db, cid, 'Complete')
             if commit:
                 db.commit()
         elif files_total > 0:
-            db.execute("UPDATE grid_controls SET status='In Progress' WHERE id=%s AND status != 'In Progress'", (cid,))
+            _set_control_status(db, cid, 'In Progress')
             if commit:
                 db.commit()
     else:
         # No explicit items — all files must be approved
         if files_total > 0 and files_approved >= files_total:
-            db.execute("UPDATE grid_controls SET status='Complete' WHERE id=%s AND status != 'Complete'", (cid,))
+            _set_control_status(db, cid, 'Complete')
             if commit:
                 db.commit()
         elif files_total > 0:
-            db.execute("UPDATE grid_controls SET status='In Progress' WHERE id=%s AND status != 'In Progress'", (cid,))
+            _set_control_status(db, cid, 'In Progress')
             if commit:
                 db.commit()
 
@@ -1218,6 +1227,47 @@ _CAP_STATUSES = [
 _NC_STATUSES   = {"open", "closed"}
 _NC_SEVERITIES = {"minor", "major", "critical"}
 
+# What the history of a finding calls each editable field. Fields in _NC_VALUE_FIELDS keep their old and new value
+# (a severity or a date); the free-text fields are named only, never copied, since their old text may hold personal
+# data the editor meant to remove.
+_NC_FIELD_LABELS = {
+    "title": "title", "description": "description", "severity": "severity", "root_cause": "root cause",
+    "corrective_action": "corrective action", "preventive_action": "preventive action", "due_date": "due date",
+    "target_date": "target date", "verification_notes": "verification notes",
+    "response_deadline": "response deadline", "effectiveness_review": "effectiveness review",
+}
+_NC_VALUE_FIELDS = ("severity", "due_date", "target_date", "response_deadline")
+_COMMENT_MAX = 4000
+
+
+def _now_text() -> str:
+    return utcnow().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _nc_event(db, ncid, actor_id, action, from_value=None, to_value=None, detail=None) -> None:
+    """One line of a finding's history. The caller writes it on the same connection as the change and commits both
+    together, so a change that fails or is refused leaves no history behind."""
+    db.execute(
+        "INSERT INTO grid_nc_events (nc_id, actor_id, action, from_value, to_value, detail, created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (ncid, actor_id, action,
+         None if from_value in (None, "") else str(from_value)[:200],
+         None if to_value in (None, "") else str(to_value)[:200],
+         (str(detail)[:300] if detail else None), _now_text()))
+
+
+def _next_nc_ref(db, audit_id):
+    """The audit's next finding number. The counter only goes up, so a deleted finding's number is never re-used;
+    the UPDATE holds the audit row until commit, so two people raising findings at once get different numbers (and the
+    unique index uq_grid_nc_ref refuses a duplicate if anything else ever tries)."""
+    db.execute("UPDATE grid_audits SET nc_seq = COALESCE(nc_seq, 0) + 1 WHERE id=%s", (audit_id,))
+    row = db.execute("SELECT nc_seq FROM grid_audits WHERE id=%s", (audit_id,)).fetchone()
+    return row[0] if row else None
+
+
+def nc_ref(ref_no) -> str:
+    return f"F-{int(ref_no):03d}" if ref_no else ""
+
 
 def list_ncs(audit_id=None, status=None, cap_status=None, bu_scope=None):
     """bu_scope is applied via the NC's own (NOT NULL) parent audit's
@@ -1289,27 +1339,34 @@ def get_nc(ncid, bu_scope=None):
     finally:
         db.close()
 
-def create_nc(data):
+def create_nc(data, actor_id=None):
     db = get_db()
     try:
         audit_id = data.get("audit_id")
         if audit_id:
             _assert_not_locked(audit_id, db)
+        severity = data.get("severity") if data.get("severity") in _NC_SEVERITIES else "minor"
         cur = insert_returning_id(db,
             "INSERT INTO grid_non_conformances "
-            "(audit_id, control_id, title, description, severity, assigned_to, due_date, cap_status) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            "(audit_id, control_id, title, description, severity, assigned_to, due_date, cap_status, ref_no) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (audit_id, data.get("control_id"),
              data.get("title", "Untitled NC"), data.get("description", ""),
-             data.get("severity", "minor"), data.get("assigned_to"),
-             data.get("due_date"), "Open"))
+             severity, data.get("assigned_to"),
+             data.get("due_date"), "Open", _next_nc_ref(db, audit_id)))
+        _nc_event(db, cur, actor_id, "raised", to_value="Open", detail=severity)
+        if data.get("assigned_to"):
+            _nc_event(db, cur, actor_id, "assigned", to_value=data["assigned_to"])
         db.commit()
         return cur
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
 @watched("grid", "nc")
-def update_nc(ncid, data, bu_scope=None):
+def update_nc(ncid, data, bu_scope=None, actor_id=None):
     """No-ops (returns False) if ncid's parent audit is outside bu_scope,
     mirroring get_nc's fail-closed check -- callers must treat False as
     HTTPException(404), never apply data anyway."""
@@ -1318,9 +1375,10 @@ def update_nc(ncid, data, bu_scope=None):
     db = get_db()
     try:
         # Check if parent audit is locked
-        row = db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s", (ncid,)).fetchone()
-        if row:
-            _assert_not_locked(row[0], db)
+        old = db.execute("SELECT * FROM grid_non_conformances WHERE id=%s", (ncid,)).fetchone()
+        if old is None:
+            return False
+        _assert_not_locked(old["audit_id"], db)
         # The stage (cap_status, the legacy open/closed status, who verified) is never edited here: it moves only
         # through its own steps (advance, revert, the management decision, the owner's answer), so a plain edit cannot
         # approve or close a finding past the decision that step requires.
@@ -1338,13 +1396,28 @@ def update_nc(ncid, data, bu_scope=None):
             fields.append(f"{col}=%s")
             vals.append(val)
         if fields:
+            written = dict(zip((f.split("=")[0] for f in fields), vals))
             vals.append(ncid)
             db.execute(
                 f"UPDATE grid_non_conformances SET {','.join(fields)} WHERE id=%s",
                 vals,
             )
+            changed = [c for c, v in written.items() if str(old[c] if old[c] is not None else "") != str(v if v is not None else "")]
+            named = []
+            for col in changed:
+                if col == "assigned_to":
+                    _nc_event(db, ncid, actor_id, "assigned", old[col], written[col])
+                elif col in _NC_VALUE_FIELDS:
+                    _nc_event(db, ncid, actor_id, "edited", old[col], written[col], detail=_NC_FIELD_LABELS[col])
+                else:
+                    named.append(_NC_FIELD_LABELS[col])
+            if named:
+                _nc_event(db, ncid, actor_id, "edited", detail=", ".join(named))
             db.commit()
         return True
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1380,12 +1453,16 @@ def advance_cap_status(ncid, user_id=None):
         db.execute(
             f"UPDATE grid_non_conformances SET {sets} WHERE id=%s", params
         )
+        _nc_event(db, ncid, user_id, "advanced", current, next_status)
         db.commit()
         return next_status
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
-def revert_cap_status(ncid):
+def revert_cap_status(ncid, actor_id=None):
     """Move a NC back one CAP lifecycle step. Returns new status or None."""
     db = get_db()
     try:
@@ -1413,8 +1490,12 @@ def revert_cap_status(ncid):
         db.execute(
             f"UPDATE grid_non_conformances SET {sets} WHERE id=%s", params
         )
+        _nc_event(db, ncid, actor_id, "reverted", current, prev_status)
         db.commit()
         return prev_status
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1459,12 +1540,17 @@ def submit_mgmt_response(ncid, user_id, status, response_text=None, response_dea
         db.execute(
             f"UPDATE grid_non_conformances SET {sets} WHERE id=%s", params
         )
+        _nc_event(db, ncid, user_id, "plan_approved" if status == "Approved" else "plan_rejected",
+                  "CAP Submitted", "Approved" if status == "Approved" else "RCA")
         db.commit()
         # Return the new cap_status
         new = db.execute(
             "SELECT cap_status FROM grid_non_conformances WHERE id=%s", (ncid,)
         ).fetchone()
         return new[0] if new else None
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -1502,6 +1588,7 @@ def answer_my_finding(ncid, user_id, answers, action):
     try:
         nc = db.execute(
             "SELECT nc.audit_id, nc.assigned_to, nc.cap_status, nc.title, nc.root_cause, nc.corrective_action, "
+            "nc.preventive_action, "
             "a.lead_id FROM grid_non_conformances nc JOIN grid_audits a ON a.id=nc.audit_id WHERE nc.id=%s",
             (ncid,)).fetchone()
         if nc is None or nc["assigned_to"] != user_id:
@@ -1528,6 +1615,12 @@ def answer_my_finding(ncid, user_id, answers, action):
         sets = [f"{k}=%s" for k in answers] + ["cap_status=%s"]
         db.execute(f"UPDATE grid_non_conformances SET {','.join(sets)} WHERE id=%s",
                    (*answers.values(), new_stage, ncid))
+        changed = [_NC_FIELD_LABELS[k] for k, v in answers.items() if (nc[k] or "") != (v or "")]
+        if changed:
+            _nc_event(db, ncid, user_id, "owner_answered", detail=", ".join(changed))
+        if new_stage != stage:
+            _nc_event(db, ncid, user_id, {"submit": "plan_submitted", "implemented": "marked_done"}.get(action, "advanced"),
+                      stage, new_stage)
         if notice and nc["lead_id"] and nc["lead_id"] != user_id:
             db.execute("INSERT INTO notifications (user_id, module, title, message, link) VALUES (%s,%s,%s,%s,%s)",
                        (nc["lead_id"], "grid", notice[0], f"{nc['title'] or 'A finding'} {notice[1]}."[:500],
@@ -1560,6 +1653,8 @@ def delete_nc(ncid, bu_scope=None):
         assert_no_active_workflow(db, "grid", ("non_conformance", "finding"), ncid)
         retire_auto_children(db, "grid", "non_conformance", ncid)
         db.execute("DELETE FROM grid_nc_evidence WHERE nc_id=%s", (ncid,))
+        db.execute("DELETE FROM grid_nc_events WHERE nc_id=%s", (ncid,))
+        db.execute("DELETE FROM grid_nc_comments WHERE nc_id=%s", (ncid,))
         db.execute("DELETE FROM grid_non_conformances WHERE id=%s", (ncid,))
         db.commit()
         return True
@@ -1595,27 +1690,110 @@ def list_nc_evidence(ncid):
         db.close()
 
 
+def _nc_audit_id(db, ncid):
+    row = db.execute("SELECT audit_id FROM grid_non_conformances WHERE id=%s", (ncid,)).fetchone()
+    if row is None:
+        raise LookupError("Finding not found")
+    return row[0]
+
+
 def link_evidence_to_nc(ncid, evidence_file_id, linked_by=None, notes=None):
     """Link an evidence file to a non-conformance. Returns link id or None on duplicate."""
     db = get_db()
     try:
+        _assert_not_locked(_nc_audit_id(db, ncid), db)
         row_id = insert_returning_id(db,
             "INSERT INTO grid_nc_evidence (nc_id, evidence_file_id, linked_by, notes) "
             "VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
             (ncid, evidence_file_id, linked_by, notes),
         )
+        if row_id is not None:
+            name = db.execute("SELECT original_name FROM grid_evidence_files WHERE id=%s", (evidence_file_id,)).fetchone()
+            _nc_event(db, ncid, linked_by, "evidence_linked", detail=name[0] if name else None)
         db.commit()
         return row_id
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
 
-def unlink_evidence_from_nc(link_id):
+def unlink_evidence_from_nc(link_id, actor_id=None):
     """Remove an NC-evidence link by its id."""
     db = get_db()
     try:
+        link = db.execute(
+            "SELECT l.nc_id, ef.original_name FROM grid_nc_evidence l "
+            "LEFT JOIN grid_evidence_files ef ON ef.id=l.evidence_file_id WHERE l.id=%s", (link_id,)).fetchone()
+        if link is None:
+            return
+        _assert_not_locked(_nc_audit_id(db, link["nc_id"]), db)
         db.execute("DELETE FROM grid_nc_evidence WHERE id=%s", (link_id,))
+        _nc_event(db, link["nc_id"], actor_id, "evidence_unlinked", detail=link["original_name"])
         db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+# ── Finding history and comments (audit workflow plan, B1 and B2) ────────────
+
+def list_nc_events(ncid):
+    """A finding's history, oldest first, with each person's name. An assignment shows names, not user ids."""
+    db = get_db()
+    try:
+        rows = _dicts(db.execute(
+            "SELECT e.id, e.action, e.from_value, e.to_value, e.detail, e.created_at, u.full_name AS actor_name "
+            "FROM grid_nc_events e LEFT JOIN users u ON u.id=e.actor_id WHERE e.nc_id=%s ORDER BY e.id",
+            (ncid,)).fetchall())
+        ids = {int(v) for r in rows if r["action"] == "assigned"
+               for v in (r["from_value"], r["to_value"]) if v and str(v).isdigit()}
+        names = {}
+        if ids:
+            marks = ",".join(["%s"] * len(ids))
+            names = {r[0]: r[1] for r in db.execute(
+                f"SELECT id, full_name FROM users WHERE id IN ({marks})", tuple(ids)).fetchall()}
+        for r in rows:
+            if r["action"] == "assigned":
+                for key in ("from_value", "to_value"):
+                    v = r[key]
+                    r[key] = (names.get(int(v)) or "a former user") if v and str(v).isdigit() else None
+        return rows
+    finally:
+        db.close()
+
+
+def list_nc_comments(ncid):
+    db = get_db()
+    try:
+        return _dicts(db.execute(
+            "SELECT c.id, c.content, c.created_at, u.full_name AS user_name FROM grid_nc_comments c "
+            "LEFT JOIN users u ON u.id=c.user_id WHERE c.nc_id=%s ORDER BY c.id", (ncid,)).fetchall())
+    finally:
+        db.close()
+
+
+def add_nc_comment(ncid, user_id, content):
+    """A comment on a finding. Refused once the audit is locked: the signed record stays as it was signed."""
+    content = (content or "").strip()
+    if not content:
+        raise FindingRefused("Write a comment first.")
+    if len(content) > _COMMENT_MAX:
+        raise FindingRefused(f"A comment holds up to {_COMMENT_MAX:,} characters.")
+    db = get_db()
+    try:
+        _assert_not_locked(_nc_audit_id(db, ncid), db)
+        cid = insert_returning_id(db, "INSERT INTO grid_nc_comments (nc_id, user_id, content, created_at) "
+                                      "VALUES (%s,%s,%s,%s)", (ncid, user_id, content, _now_text()))
+        _nc_event(db, ncid, user_id, "commented")
+        db.commit()
+        return cid
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -2345,7 +2523,7 @@ def create_followup_audit(parent_audit_id, data):
         db.close()
 
 
-def carry_forward_ncs(parent_audit_id, new_audit_id):
+def carry_forward_ncs(parent_audit_id, new_audit_id, actor_id=None):
     """
     Copy open/in-progress NCs from parent audit into the follow-up audit.
     Resets CAP status to 'Open' and links via source_nc_id for traceability.
@@ -2357,7 +2535,7 @@ def carry_forward_ncs(parent_audit_id, new_audit_id):
         ncs = db.execute(
             "SELECT id, control_id, title, description, severity, assigned_to, "
             "root_cause, corrective_action, preventive_action, due_date, "
-            "cap_status "
+            "cap_status, ref_no "
             "FROM grid_non_conformances "
             "WHERE audit_id=%s AND status != 'closed' "
             "AND cap_status NOT IN ('Closed', 'Verification')",
@@ -2382,12 +2560,12 @@ def carry_forward_ncs(parent_audit_id, new_audit_id):
                     if match:
                         new_ctrl_id = match[0]
 
-            db.execute(
+            new_id = insert_returning_id(db,
                 "INSERT INTO grid_non_conformances "
                 "(audit_id, control_id, title, description, severity, "
                 " assigned_to, root_cause, corrective_action, "
-                " preventive_action, due_date, cap_status, source_nc_id) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                " preventive_action, due_date, cap_status, source_nc_id, ref_no) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (
                     new_audit_id,
                     new_ctrl_id,
@@ -2401,8 +2579,11 @@ def carry_forward_ncs(parent_audit_id, new_audit_id):
                     nc["due_date"],
                     "Open",  # Reset CAP status in follow-up
                     nc["id"],  # Link back to source NC
+                    _next_nc_ref(db, new_audit_id),
                 ),
             )
+            _nc_event(db, new_id, actor_id, "carried_forward", to_value="Open",
+                      detail=f"from {nc_ref(nc['ref_no']) or 'a finding'} of the earlier audit")
             count += 1
 
         db.commit()

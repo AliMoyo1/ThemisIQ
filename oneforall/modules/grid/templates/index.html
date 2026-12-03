@@ -13,6 +13,51 @@
 .grid-team-add{display:flex;gap:8px;flex-wrap:wrap}
 .grid-team-add select{flex:1;min-width:200px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit}
 .grid-team-btn{font-size:12px;padding:6px 12px}
+/* Findings tracker and control tracking (audit workflow plan, B and C) */
+.grid-ref{font-variant-numeric:tabular-nums;font-weight:700;color:var(--muted);white-space:nowrap}
+.grid-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px}
+.grid-tile{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface);color:var(--text);font:inherit;text-align:left;cursor:pointer}
+.grid-tile:hover{border-color:var(--accent)}
+.grid-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid-tile.is-active{border-color:var(--accent);background:rgba(var(--accent-rgb),.08)}
+.grid-tile-n{font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.2}
+.grid-tile-l{font-size:12px;color:var(--muted)}
+.grid-tile.is-bad .grid-tile-n{color:var(--red)}
+.grid-tile.is-warn .grid-tile-n{color:var(--amber)}
+.grid-tile.is-good .grid-tile-n{color:var(--green-status)}
+.grid-filter-note[hidden],.ctrl-row[hidden],.nc-panel-body [role=tabpanel][hidden]{display:none}
+.grid-filter-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;font-size:13px;color:var(--muted)}
+.grid-tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin:0 0 18px;overflow-x:auto}
+.grid-tab{background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;font:inherit;font-size:13px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap}
+.grid-tab[aria-selected="true"]{color:var(--text);border-bottom-color:var(--accent)}
+.grid-tab:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.grid-hist{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.grid-hist-row{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:8px 12px;border:1px solid var(--border);border-radius:10px;font-size:13px}
+.grid-hist-what{color:var(--text)}
+.grid-hist-when{color:var(--muted);font-size:12px;white-space:nowrap}
+.grid-hist-who{grid-column:1/-1;color:var(--muted);font-size:12px}
+.grid-nc-comment-form{display:grid;gap:8px;margin-top:12px}
+.grid-nc-comment-form textarea{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--surface);color:var(--text);font:inherit;resize:vertical}
+.grid-track{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;padding:16px 20px}
+.grid-track-h{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:0 0 8px}
+.grid-track-list{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.grid-track-item{display:flex;justify-content:space-between;gap:10px;width:100%;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:var(--text);font:inherit;font-size:13px;cursor:pointer;text-align:left}
+.grid-track-item:hover{border-color:var(--accent)}
+.grid-track-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.grid-track-item.is-active{border-color:var(--accent);background:rgba(var(--accent-rgb),.08)}
+.grid-track-item b{font-variant-numeric:tabular-nums}
+.grid-track-wide{grid-column:1/-1;overflow-x:auto}
+.grid-track-table{width:100%;border-collapse:collapse;font-size:13px}
+.grid-track-table th{text-align:left;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;padding:6px 8px;border-bottom:1px solid var(--border)}
+.grid-track-table td{padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+.grid-track-table td.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.grid-track-table tr{cursor:pointer}
+.grid-track-table tr:hover td{background:rgba(var(--accent-rgb),.05)}
+.grid-files-bar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--chart-track,var(--border));margin:8px 0 0}
+.grid-files-bar span{display:block;height:100%}
+.grid-files-bar .is-approved{background:var(--green-status)}
+.grid-files-bar .is-pending{background:var(--amber)}
+.grid-files-bar .is-rejected{background:var(--red)}
 .grid-donut-wrap{position:relative;width:176px;height:176px;flex-shrink:0;margin:0 auto}
 .grid-donut-wrap svg{display:block;width:100%;height:100%}
 .grid-donut-center{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
@@ -508,6 +553,8 @@
         </button>
       </div>
     </div>
+    <div id="ncTiles" class="grid-tiles" aria-label="Findings at a glance"></div>
+    <div id="ncTileNote" class="grid-filter-note" hidden></div>
     <div class="card">
       <div id="findingsList"><div data-s="s810afb2"><div class="spinner" data-s="s266e9b0"></div></div></div>
     </div>
@@ -621,5 +668,5 @@
 {% block extra_scripts %}
 <script src="/static/js/thinking-trace.js"></script>
 <div id="gridPageConfig" hidden data-is-admin="{{ '1' if is_admin else '0' }}" data-sentinel="{{ '1' if 'sentinel' in (user_modules or []) else '0' }}"></div>
-<script src="/static/js/grid_index.js?v=2"></script>
+<script src="/static/js/grid_index.js?v=3"></script>
 {% endblock %}

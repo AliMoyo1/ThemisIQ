@@ -36,7 +36,8 @@
   // Generated audit controls carry data actions instead of executable HTML.
   // This fixed list is the only set of functions the delegated handler may call.
   var gridDynamicActions=new Set((
-    'addChecklistItem addControlComment advanceCAPStatus aiChecklistCommit approveEvidenceFile '+
+    'addChecklistItem addControlComment addNCComment advanceCAPStatus aiChecklistCommit approveEvidenceFile '+
+    'ncTab raiseFindingFromRejection setControlView setNcView '+
     'attachAriaPolicy attachVaultItem autoAttachAuditPolicies autoAttachSinglePolicy '+
     'closeControlDetail closeModal closeNCDetail createAudit createFollowupAudit '+
     'createFrameworkAudit createNC createVendor deleteEvidence deleteSavedReport '+
@@ -699,6 +700,10 @@
         '<div class="stat-card"><div class="stat-label">Remaining</div><div class="stat-value" data-s="s08935a7">'+(total-complete)+'</div></div>'+
       '</div>'+
 
+      /* ── Where the controls stand (audit workflow plan, C2 to C5) ── */
+      (controls.length?'<div class="card" data-s="s49f14f8"><div class="card-header"><div class="card-title">Where the controls stand</div></div>'+
+        '<div id="auditTracking" class="grid-track"><div class="grid-team-muted">Loading...</div></div></div>':'')+
+
       /* ── Audit Program panel (collapsible) ── */
       '<div class="card" data-s="s49f14f8">'+
         '<div class="card-header" data-s="s3b6a3a6" data-grid-click="toggleAuditProgram()">'+
@@ -775,13 +780,14 @@
         (!controls.length?'<button class="btn btn-primary" data-s="s2cbaf86" data-grid-click="populateAuditControls('+id+')">Load Framework Controls</button>':'')+
       '</div>'+
       '</div>'+
+      '<div id="ctrlFilterNote" class="grid-filter-note" data-s="sda12f28" hidden></div>'+
       (controls.length?controls.map(c=>{
         const imsBadge = c.ims_status
           ? '<span class="ims-badge ims-'+(/^[a-z_]+$/.test(c.ims_status)?c.ims_status:'unknown')+'" title="IMS: '+esc(c.ims_status)+'" data-s="s5dd2a67">'+esc(String(c.ims_status).toUpperCase())+'</span>'
           : '';
-        return '<div class="ctrl-row" data-s="s3b6a3a6" data-grid-click="openControlDetail('+c.id+','+id+')">'+
+        return '<div class="ctrl-row" data-ctrl-row="'+c.id+'" data-s="s3b6a3a6" data-grid-click="openControlDetail('+c.id+','+id+')">'+
           '<div class="ctrl-id">'+esc(c.control_id||c.name?.substring(0,8)||'—')+'</div>'+
-          '<div class="ctrl-name">'+esc(c.name)+imsBadge+'</div>'+
+          '<div class="ctrl-name">'+esc(c.name)+imsBadge+'<div class="grid-team-role" data-ctrl-age="'+c.id+'"></div></div>'+
           riskBadge(c.risk_level)+
           '<div data-s="s6c2dda9">'+statusBadge(c.status)+'</div>'+
           '<div data-s="sc84c3ee">'+esc(c.assignee_name||'Unassigned')+'</div>'+
@@ -794,6 +800,97 @@
     loadAuditLineage(id);
     loadSignoffs(id, audit.is_locked);
     loadAuditTeam(id, audit.is_locked);
+    if(controls.length)loadAuditTracking(id);
+  }
+
+  /* ── Control tracking (audit workflow plan, C2 to C5) ── */
+  var CONTROL_VIEWS={
+    complete:'Complete',attention:'Needs attention',overdue:'Overdue',due_soon:'Due in 7 days',no_files:'Open with no files',
+    age_lt7:'In this status under 7 days',age_d7_30:'In this status 7 to 30 days',age_gt30:'In this status over 30 days',
+    waiting_unassigned:'Unassigned',waiting_assignee:'Waiting on the assignee',waiting_reviewer:'Waiting on a file review',
+    waiting_assignment_reviewer:'Waiting on an answer review',
+    files_approved:'Has approved files',files_pending:'Has files awaiting review',files_rejected:'Has rejected files'
+  };
+  var WAITING_LABELS={unassigned:'Nobody assigned',assignee:'the assignee',reviewer:'a file review',assignment_reviewer:'an answer review'};
+  var _tracking=null;
+  function _controlView(){var v=new URLSearchParams(location.search).get('controls');return CONTROL_VIEWS[v]?v:'';}
+  function _ageText(info){
+    if(!info||info.days===null||info.days===undefined)return '';
+    var d=(info.at_least?'at least ':'')+info.days+(info.days===1?' day':' days')+' in this status';
+    var w=info.waiting_on?(info.waiting_on==='unassigned'?'nobody assigned':'waiting on '+WAITING_LABELS[info.waiting_on]):'';
+    return d+(w?' · '+w:'');
+  }
+  function _trackBtn(key,label,count){
+    return '<li><button type="button" class="grid-track-item'+(_controlView()===key?' is-active':'')+'" aria-pressed="'+(_controlView()===key)+'" data-grid-click="setControlView(\''+key+'\')">'+
+      '<span>'+esc(label)+'</span><b>'+esc(String(count))+'</b></button></li>';
+  }
+  function _applyControlView(){
+    var view=_controlView();
+    var t=_tracking;
+    document.querySelectorAll('[data-ctrl-row]').forEach(function(row){
+      var info=t&&t.controls[row.getAttribute('data-ctrl-row')];
+      row.hidden=!!view&&!(info&&info.flags.indexOf(view)>=0);
+    });
+    var note=document.getElementById('ctrlFilterNote');
+    if(note){
+      note.hidden=!view;
+      note.innerHTML=view?'Showing: '+esc(CONTROL_VIEWS[view])+' <button type="button" class="btn btn-secondary grid-team-btn" data-grid-click="setControlView(\'\')">Show all controls</button>':'';
+    }
+    document.querySelectorAll('#auditTracking [data-grid-click^="setControlView"]').forEach(function(b){
+      var key=(/'([a-z0-9_]*)'/.exec(b.getAttribute('data-grid-click'))||[])[1];
+      b.classList.toggle('is-active',key===view);b.setAttribute('aria-pressed',String(key===view));
+    });
+  }
+  window.setControlView=function(key){
+    var aid=window._currentAuditId;if(!aid)return;
+    var next=(key&&key!==_controlView()&&CONTROL_VIEWS[key])?key:'';
+    history.replaceState(null,'','/grid/audits/'+aid+(next?'?controls='+next:''));
+    _applyControlView();
+  };
+  async function loadAuditTracking(aid){
+    var el=document.getElementById('auditTracking');if(!el)return;
+    var t=await api('/grid/api/audits/'+aid+'/tracking');
+    if(!t||window._currentAuditId!==aid){if(el&&!t)el.innerHTML='<div class="grid-team-muted">Could not load the tracking figures.</div>';return;}
+    _tracking=t;
+    var tl=t.tiles,f=t.files;
+    var pct=tl.total?Math.round(tl.complete/tl.total*100):0;
+    var w=function(n){return f.total?(n/f.total*100).toFixed(1):0;};
+    el.innerHTML=
+      '<div><div class="grid-track-h">At a glance</div><ul class="grid-track-list">'+
+        _trackBtn('complete','Progress ('+pct+'% complete)',tl.complete+' of '+tl.total)+
+        _trackBtn('attention','Needs attention',tl.attention)+
+        _trackBtn('overdue','Overdue',tl.overdue)+
+        _trackBtn('due_soon','Due in 7 days',tl.due_soon)+
+        _trackBtn('no_files','Open with no files',tl.no_files)+
+      '</ul></div>'+
+      '<div><div class="grid-track-h">Time in current status</div><ul class="grid-track-list">'+
+        _trackBtn('age_lt7','Under 7 days',t.ageing.lt7)+
+        _trackBtn('age_d7_30','7 to 30 days',t.ageing.d7_30)+
+        _trackBtn('age_gt30','Over 30 days',t.ageing.gt30)+
+      '</ul><div class="grid-track-h" data-s="sda12f28">Waiting on</div><ul class="grid-track-list">'+
+        _trackBtn('waiting_unassigned','Nobody assigned',t.waiting.unassigned)+
+        _trackBtn('waiting_assignee','The assignee',t.waiting.assignee)+
+        _trackBtn('waiting_reviewer','A file review (audit team)',t.waiting.reviewer)+
+        _trackBtn('waiting_assignment_reviewer','An answer review',t.waiting.assignment_reviewer)+
+      '</ul></div>'+
+      '<div><div class="grid-track-h">Evidence files ('+f.total+')</div><ul class="grid-track-list">'+
+        _trackBtn('files_approved','Approved',f.approved)+
+        _trackBtn('files_pending','Awaiting review',f.pending)+
+        _trackBtn('files_rejected','Rejected',f.rejected)+
+      '</ul>'+
+      (f.total?'<div class="grid-files-bar" role="img" aria-label="'+f.approved+' approved, '+f.pending+' awaiting review, '+f.rejected+' rejected">'+
+        '<span class="is-approved" data-sv="width:'+w(f.approved)+'%"></span><span class="is-pending" data-sv="width:'+w(f.pending)+'%"></span>'+
+        '<span class="is-rejected" data-sv="width:'+w(f.rejected)+'%"></span></div>':'')+
+      '</div>'+
+      (t.longest.length?'<div class="grid-track-wide"><div class="grid-track-h">Longest waiting</div>'+
+        '<table class="grid-track-table"><thead><tr><th>Control</th><th>Status</th><th>Days</th><th>Waiting on</th></tr></thead><tbody>'+
+        t.longest.map(function(c){
+          return '<tr data-grid-click="openControlDetail('+c.id+','+aid+')"><td>'+(c.ref?'<span class="grid-ref">'+esc(c.ref)+'</span> ':'')+esc(c.name)+'</td>'+
+            '<td>'+statusBadge(c.status)+'</td><td class="num">'+(c.days===null?'Unknown':(c.at_least?'≥ ':'')+c.days)+'</td>'+
+            '<td>'+esc(c.waiting_on==='unassigned'?'Nobody assigned':c.waiting_on==='assignee'?(c.assignee_name||'The assignee'):WAITING_LABELS[c.waiting_on]||'')+'</td></tr>';
+        }).join('')+'</tbody></table></div>':'');
+    document.querySelectorAll('[data-ctrl-age]').forEach(function(n){n.textContent=_ageText(t.controls[n.getAttribute('data-ctrl-age')]);});
+    _applyControlView();
   }
 
   window.saveAuditField=async function(aid,field,value){
@@ -1325,6 +1422,53 @@
      FINDINGS VIEW
      ═══════════════════════════════════════════════════════════════════════ */
   var _ncAuditFilterLoaded=false;
+  /* Findings tiles (audit workflow plan, B3): each one filters the list and sets ?view= so the view can be shared. */
+  var NC_VIEWS={
+    past_due:{label:'Past due',tone:'is-bad'},
+    due_7:{label:'Due in 7 days',tone:'is-warn'},
+    unassigned:{label:'Unassigned',tone:'is-warn'},
+    high_open:{label:'High severity open',tone:'is-bad'},
+    closed_week:{label:'Closed this week',tone:'is-good'},
+    closed:{label:'Closure rate',tone:''}
+  };
+  function isoDay(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+  function ncRef(n){return n&&n.ref_no?'F-'+String(n.ref_no).padStart(3,'0'):'';}
+  function _ncMatches(n,view){
+    var today=new Date();var t=isoDay(today);
+    var soon=new Date(today.getTime()+7*86400000);var weekAgo=new Date(today.getTime()-7*86400000);
+    var open=n.cap_status!=='Closed';var due=(n.due_date||'').slice(0,10);
+    switch(view){
+      case 'past_due':return open&&!!due&&due<t;
+      case 'due_7':return open&&!!due&&due>=t&&due<=isoDay(soon);
+      case 'unassigned':return open&&!n.assigned_to;
+      case 'high_open':return open&&(n.severity==='major'||n.severity==='critical');
+      case 'closed_week':return !open&&(n.closed_at||'').slice(0,10)>=isoDay(weekAgo);
+      case 'closed':return !open;
+    }
+    return true;
+  }
+  function _ncView(){var v=new URLSearchParams(location.search).get('view');return NC_VIEWS[v]?v:'';}
+  window.setNcView=function(view){
+    var next=(view&&view!==_ncView()&&NC_VIEWS[view])?view:'';
+    history.replaceState(null,'','/grid/findings'+(next?'?view='+next:''));
+    loadFindings();
+  };
+  function _renderNcTiles(ncs,view){
+    var el=document.getElementById('ncTiles');if(!el)return;
+    var closed=ncs.filter(function(n){return n.cap_status==='Closed';}).length;
+    el.innerHTML=Object.keys(NC_VIEWS).map(function(k){
+      var v=NC_VIEWS[k];
+      var n=k==='closed'?(ncs.length?Math.round(closed/ncs.length*100)+'%':'None yet'):ncs.filter(function(x){return _ncMatches(x,k);}).length;
+      return '<button type="button" class="grid-tile '+v.tone+(view===k?' is-active':'')+'" aria-pressed="'+(view===k)+'" data-grid-click="setNcView(\''+k+'\')">'+
+        '<span class="grid-tile-n">'+esc(String(n))+'</span><span class="grid-tile-l">'+esc(v.label)+'</span></button>';
+    }).join('');
+    var note=document.getElementById('ncTileNote');
+    if(note){
+      note.hidden=!view;
+      note.innerHTML=view?'Showing: '+esc(NC_VIEWS[view].label==='Closure rate'?'Closed findings':NC_VIEWS[view].label)+
+        ' <button type="button" class="btn btn-secondary grid-team-btn" data-grid-click="setNcView(\'\')">Show all</button>':'';
+    }
+  }
   async function loadFindings(){
     const el=document.getElementById('findingsList');
     el.innerHTML=spinner();
@@ -1335,23 +1479,24 @@
       var sel=document.getElementById('ncAuditFilter');
       if(sel&&auds.length){auds.forEach(function(a){var o=document.createElement('option');o.value=a.id;o.textContent=a.name;sel.appendChild(o);});}
     }
-    var params=[];
     var audF=document.getElementById('ncAuditFilter');
     var capF=document.getElementById('ncCapFilter');
-    if(audF&&audF.value)params.push('audit_id='+audF.value);
-    if(capF&&capF.value)params.push('cap_status='+encodeURIComponent(capF.value));
-    var url='/grid/api/ncs'+(params.length?'?'+params.join('&'):'');
-    const ncs=await api(url)||[];
+    var url='/grid/api/ncs'+(audF&&audF.value?'?audit_id='+encodeURIComponent(audF.value):'');
+    const all=await api(url)||[];
+    var view=_ncView();
+    _renderNcTiles(all,view);
+    var ncs=all.filter(function(n){return (!capF||!capF.value||n.cap_status===capF.value)&&_ncMatches(n,view);});
     if(!ncs.length){el.innerHTML='<div data-s="s4b7d3af">No findings match the current filters</div>';return;}
-    el.innerHTML='<table class="data-table"><thead><tr><th>Title</th><th>Severity</th><th>CAP Status</th><th>Mgmt</th><th>Audit</th><th>Assigned</th><th>Created</th></tr></thead><tbody>'+
+    el.innerHTML='<table class="data-table"><thead><tr><th>Ref</th><th>Title</th><th>Severity</th><th>CAP Status</th><th>Mgmt</th><th>Audit</th><th>Assigned</th><th>Due</th></tr></thead><tbody>'+
       ncs.map(function(n){return '<tr data-s="s3b6a3a6" data-grid-click="openNCDetail('+n.id+')">'+
+        '<td class="grid-ref">'+esc(ncRef(n)||'None')+'</td>'+
         '<td data-s="seed0f8f">'+esc(n.title||'NC-'+n.id)+'</td>'+
         '<td>'+riskBadge(n.severity)+'</td>'+
         '<td>'+_capBadge(n.cap_status)+'</td>'+
         '<td>'+_mgmtBadge(n.mgmt_response_status)+'</td>'+
         '<td>'+esc(n.audit_name||'—')+'</td>'+
-        '<td data-s="s6cb285c">'+esc(n.assigned_name||'—')+'</td>'+
-        '<td data-s="s7fc448e">'+fmtDate(n.created_at)+'</td></tr>';
+        '<td data-s="s6cb285c">'+esc(n.assigned_name||'Unassigned')+'</td>'+
+        '<td data-s="s7fc448e">'+(n.due_date?fmtDate(n.due_date):'Not set')+'</td></tr>';
       }).join('')+'</tbody></table>';
   }
   function _capBadge(s){
@@ -1366,19 +1511,21 @@
     return '<span class="status-badge" data-sv="background:'+c+'1a;color:'+c+';border:1px solid '+c+'33;font-size:11px">'+esc(s)+'</span>';
   }
 
-  window.openNewNCModal=async function(){
+  window.openNewNCModal=async function(prefill){
+    prefill=prefill||{};
     var auds=await api('/grid/api/audits')||[];
     var audF=document.getElementById('ncAuditFilter');
-    var preselect=(audF&&audF.value)?audF.value:'';
+    var preselect=prefill.audit_id?String(prefill.audit_id):(audF&&audF.value)?audF.value:'';
     var opts=auds.map(function(a){return '<option value="'+a.id+'"'+(String(a.id)===preselect?' selected':'')+'>'+esc(a.name)+'</option>';}).join('');
     showModal(
       '<div class="modal-title">New Finding</div>'+
       '<button class="modal-close" data-grid-click="closeModal()">&times;</button>'+
       '<form data-grid-submit="return createNC(event)">'+
         '<div class="form-group"><label>Audit</label><select name="audit_id" required><option value=""'+(preselect?'':' selected')+' disabled>Select an audit…</option>'+opts+'</select></div>'+
-        '<div class="form-group"><label>Title</label><input name="title" required placeholder="Description of finding"></div>'+
+        '<input type="hidden" name="control_id" value="'+(prefill.control_id?Number(prefill.control_id):'')+'">'+
+        '<div class="form-group"><label>Title</label><input name="title" required placeholder="Description of finding" value="'+esc(prefill.title||'')+'"></div>'+
         '<div class="form-group"><label>Severity</label><select name="severity"><option>minor</option><option>major</option><option>critical</option></select></div>'+
-        '<div class="form-group"><label>Description</label><textarea name="description" rows="3" placeholder="Detailed description..."></textarea></div>'+
+        '<div class="form-group"><label>Description</label><textarea name="description" rows="3" placeholder="Detailed description...">'+esc(prefill.description||'')+'</textarea></div>'+
         '<div data-s="s130cb5e" data-sd="flex">'+
           '<button type="button" class="btn btn-secondary" data-grid-click="closeModal()">Cancel</button>'+
           '<button type="submit" class="btn btn-primary">Create</button></div>'+
@@ -1391,9 +1538,24 @@
     const f=e.target;
     if(!f.audit_id.value){if(typeof showToast==='function')showToast('Select an audit','error');return false;}
     const res=await api('/grid/api/ncs',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({audit_id:parseInt(f.audit_id.value,10),title:f.title.value,severity:f.severity.value,description:f.description.value})});
-    if(res&&res.id){closeModal();if(typeof showToast==='function')showToast('Finding created','success');loadFindings();}
+      body:JSON.stringify({audit_id:parseInt(f.audit_id.value,10),title:f.title.value,severity:f.severity.value,description:f.description.value,
+        control_id:f.control_id&&f.control_id.value?parseInt(f.control_id.value,10):null})});
+    if(res&&res.id){closeModal();if(typeof showToast==='function')showToast('Finding created','success');if(gridRouter.current==='findings')loadFindings();}
+    else if(typeof showToast==='function')showToast('Finding not created. Only the audit team raises findings.','error');
     return false;
+  };
+
+  window.raiseFindingFromRejection=async function(eid,cid){
+    var ctrl=await api('/grid/api/controls/'+cid);
+    if(!ctrl)return;
+    var file=(ctrl.evidence_files||[]).find(function(x){return x.id===eid;})||{};
+    var hist=await api('/grid/api/approvals/'+eid)||[];
+    var rejected=hist.filter(function(h){return (h.status||'').toLowerCase()==='rejected'&&h.comments;});
+    var reason=rejected.length?rejected[rejected.length-1].comments:'';
+    var ref=ctrl.control_id?ctrl.control_id+' ':'';
+    openNewNCModal({audit_id:ctrl.audit_id,control_id:cid,
+      title:('Evidence rejected for '+ref+(ctrl.name||'')).slice(0,200),
+      description:'File: '+(file.original_name||'')+(reason?'\nReason given: '+reason:'')});
   };
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -1450,13 +1612,19 @@
       '<div class="nc-panel-header">'+
         '<div class="nc-panel-title">'+
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="s518e7da"><path d="M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'+
-          esc(nc.title||'NC-'+nc.id)+
+          (ncRef(nc)?'<span class="grid-ref">'+esc(ncRef(nc))+'</span> ':'')+esc(nc.title||'NC-'+nc.id)+
         '</div>'+
         '<button class="nc-panel-close" data-grid-click="closeNCDetail()" title="Close">'+
           '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" data-s="sd6af8c3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'+
         '</button>'+
       '</div>'+
       '<div class="nc-panel-body">'+
+        '<div class="grid-tabs" role="tablist" aria-label="Finding">'+
+          [['details','Details'],['comments','Comments'],['evidence','Evidence'],['history','History']].map(function(t){
+            return '<button type="button" class="grid-tab" role="tab" id="ncTab-'+t[0]+'" aria-controls="ncPane-'+t[0]+'" aria-selected="'+(t[0]==='details')+'" data-grid-click="ncTab('+ncid+',\''+t[0]+'\')">'+t[1]+'</button>';
+          }).join('')+
+        '</div>'+
+        '<div id="ncPane-details" role="tabpanel" aria-labelledby="ncTab-details">'+
 
         /* CAP Stepper */
         '<div class="nc-section">'+
@@ -1617,7 +1785,9 @@
           '</div>'+
         '</div>'+
 
+        '</div>'+
         /* Linked Evidence */
+        '<div id="ncPane-evidence" role="tabpanel" aria-labelledby="ncTab-evidence" hidden>'+
         '<div class="nc-section">'+
           '<div class="nc-section-title" data-s="sa562f4f">'+
             '<span data-s="s2ce310b" data-sd="flex">'+
@@ -1628,13 +1798,26 @@
           '</div>'+
           '<div id="ncLinkedEvidence"><div data-s="s48ac920">Loading...</div></div>'+
         '</div>'+
+        '</div>'+
+        /* Comments and history (audit workflow plan, B1 and B2) */
+        '<div id="ncPane-comments" role="tabpanel" aria-labelledby="ncTab-comments" hidden>'+
+          '<div id="ncCommentsList"></div>'+
+          '<div class="grid-nc-comment-form">'+
+            '<label for="ncCommentText" class="nc-section-title">Add a comment</label>'+
+            '<textarea id="ncCommentText" rows="3" maxlength="4000" placeholder="Ask a question or note something about this finding"></textarea>'+
+            '<div><button type="button" class="btn btn-primary" data-grid-click="addNCComment('+ncid+')">Post comment</button></div>'+
+          '</div>'+
+        '</div>'+
+        '<div id="ncPane-history" role="tabpanel" aria-labelledby="ncTab-history" hidden>'+
+          '<ul id="ncHistoryList" class="grid-hist"></ul>'+
+        '</div>'+
 
         /* Metadata */
         '<div class="nc-section" data-s="sb7fa751">'+
           '<div data-s="s77e5255" data-sd="flex">'+
             '<span>Created: '+fmtDate(nc.created_at)+'</span>'+
             (nc.audit_name?'<span>Audit: '+esc(nc.audit_name)+'</span>':'')+
-            '<span>ID: NC-'+nc.id+'</span>'+
+            '<span>Ref: '+esc(ncRef(nc)||'NC-'+nc.id)+'</span>'+
           '</div>'+
         '</div>'+
 
@@ -1690,6 +1873,64 @@
       '</div>';
     }).join('');
   }
+
+  window.ncTab=function(ncid,name){
+    ['details','comments','evidence','history'].forEach(function(t){
+      var tab=document.getElementById('ncTab-'+t),pane=document.getElementById('ncPane-'+t);
+      if(tab)tab.setAttribute('aria-selected',String(t===name));
+      if(pane)pane.hidden=t!==name;
+    });
+    if(name==='comments')_loadNCComments(ncid);
+    if(name==='history')_loadNCHistory(ncid);
+    if(name==='evidence')_loadNCLinkedEvidence(ncid);
+  };
+  function _fmtWhen(ts){
+    if(!ts)return '';
+    var d=new Date(String(ts).replace(' ','T')+(/[zZ]|[+-]\d\d:?\d\d$/.test(ts)?'':'Z'));
+    if(isNaN(d.getTime()))return fmtDate(ts);
+    return d.toLocaleString('en-GB',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  }
+  var NC_ACTIONS={
+    raised:'Raised the finding',carried_forward:'Carried the finding forward',assigned:'Changed who it is assigned to',
+    edited:'Edited',advanced:'Moved the stage on',reverted:'Moved the stage back',plan_approved:'Approved the plan',
+    plan_rejected:'Returned the plan for rework',plan_submitted:'Submitted the plan',marked_done:'Said the work is done',
+    owner_answered:'Answered',evidence_linked:'Linked evidence',evidence_unlinked:'Unlinked evidence',commented:'Commented'
+  };
+  async function _loadNCHistory(ncid){
+    var el=document.getElementById('ncHistoryList');if(!el)return;
+    var rows=await api('/grid/api/ncs/'+ncid+'/history')||[];
+    if(!rows.length){el.innerHTML='<li class="grid-team-muted">Nothing recorded yet. Changes made from now on show here.</li>';return;}
+    el.innerHTML=rows.map(function(r){
+      var what=NC_ACTIONS[r.action]||r.action;
+      var change=(r.from_value||r.to_value)?': '+(r.from_value||'nobody')+' → '+(r.to_value||'nobody'):'';
+      if(r.action==='edited'&&r.detail)what='Edited '+r.detail;
+      else if(r.detail&&r.action!=='raised')what+=' ('+r.detail+')';
+      else if(r.action==='raised'&&r.detail)what+=' as '+r.detail;
+      return '<li class="grid-hist-row"><span class="grid-hist-what">'+esc(what+change)+'</span>'+
+        '<span class="grid-hist-when">'+esc(_fmtWhen(r.created_at))+'</span>'+
+        '<span class="grid-hist-who">'+esc(r.actor_name||'A former user')+'</span></li>';
+    }).join('');
+  }
+  async function _loadNCComments(ncid){
+    var el=document.getElementById('ncCommentsList');if(!el)return;
+    var rows=await api('/grid/api/ncs/'+ncid+'/comments')||[];
+    if(!rows.length){el.innerHTML='<div class="grid-team-muted">No comments yet.</div>';return;}
+    el.innerHTML=rows.map(function(c){
+      var initials=(c.user_name||'?').split(' ').map(function(w){return w[0]||'';}).join('').substring(0,2).toUpperCase();
+      return '<div class="comment-item"><div class="comment-avatar">'+esc(initials)+'</div><div class="comment-body">'+
+        '<span class="comment-author">'+esc(c.user_name||'A former user')+'</span>'+
+        '<span class="comment-time">'+esc(_fmtWhen(c.created_at))+'</span>'+
+        '<div class="comment-text">'+esc(c.content)+'</div></div></div>';
+    }).join('');
+  }
+  window.addNCComment=async function(ncid){
+    var box=document.getElementById('ncCommentText');
+    var text=box?box.value.trim():'';
+    if(!text){if(typeof showToast==='function')showToast('Write a comment first','error');return;}
+    var res=await api('/grid/api/ncs/'+ncid+'/comments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text})});
+    if(res&&res.id){box.value='';_loadNCComments(ncid);if(typeof showToast==='function')showToast('Comment posted','success');}
+    else if(typeof showToast==='function')showToast('Comment not posted. A locked audit takes no new comments.','error');
+  };
 
   window.unlinkNCEvidence=async function(ncid,linkId){
     var res=await api('/grid/api/ncs/'+ncid+'/evidence/'+linkId,{method:'DELETE'});
@@ -2678,6 +2919,10 @@
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" data-s="s53d332d"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>'+
           '</button>';
       }
+    }
+    if((f.status||'').toLowerCase()==='rejected'){
+      /* B4 (D6): a rejection asks for a new file; when it is serious the reviewer raises a finding in one step */
+      actionsHtml+='<button title="Raise a finding from this rejection" data-grid-click="event.stopPropagation();raiseFindingFromRejection('+f.id+','+cid+')" data-s="sa805525">Raise finding</button>';
     }
     actionsHtml+=
       '<button title="Approval history" data-grid-click="event.stopPropagation();showApprovalHistory('+f.id+')" data-s="sa805525">'+

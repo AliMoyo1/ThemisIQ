@@ -568,6 +568,16 @@ async def api_audits_stats(request: Request, aid: int):
     return JSONResponse(ds.get_audit_stats(aid))
 
 
+@router.get("/api/audits/{aid}/tracking")
+@require_capability("module.grid.access")
+async def api_audit_tracking(request: Request, aid: int):
+    """Ageing, waiting on and tile counts for one audit's controls (audit workflow plan, C2 to C5). Counts over the
+    controls of an audit the caller may already open; it adds no access."""
+    _audit_in_scope_or_404(request, aid)
+    from modules.grid.tracking import audit_tracking
+    return JSONResponse(audit_tracking(aid))
+
+
 @router.post("/api/audits/{aid}/populate-controls")
 @require_capability("grid.audit.create")
 async def api_populate_audit_controls(request: Request, aid: int):
@@ -1399,7 +1409,7 @@ async def api_ncs_create(request: Request):
         body["control_id"] = control_id
     else:
         body["control_id"] = None
-    ncid = _check_locked(ds.create_nc, body)
+    ncid = _check_locked(ds.create_nc, body, actor_id=_uid(request))
     ds.log_activity(_uid(request), "create_nc", "grid_non_conformances", ncid)
     if body.get("assigned_to"):
         _ask_nc_assignment_email(ncid)
@@ -1452,11 +1462,13 @@ async def api_ncs_update(request: Request, ncid: int):
     body.pop("verified_by", None)  # set by the verify step to the person who verified, never sent
     if body.get("assigned_to") not in (None, ""):
         body["assigned_to"] = _org_person_or_422(request, body["assigned_to"], "assigned_to")
+    elif "assigned_to" in body:
+        body["assigned_to"] = None  # an empty choice means unassigned, never "" in an integer column
     bu_scope = bu_scope_ids(request.state.user)
     # Check if assignment is changing — fetch old NC first
     new_assignee = body.get("assigned_to")
     old_nc = ds.get_nc(ncid, bu_scope=bu_scope) if new_assignee is not None else None
-    if not _check_locked(ds.update_nc, ncid, body, bu_scope=bu_scope):
+    if not _check_locked(ds.update_nc, ncid, body, bu_scope=bu_scope, actor_id=_uid(request)):
         raise HTTPException(404, "Non-conformance not found")
     ds.log_activity(_uid(request), "update_nc", "grid_non_conformances", ncid)
     # Send assignment email if assigned_to changed to a new user
@@ -1501,7 +1513,7 @@ async def api_ncs_revert(request: Request, ncid: int):
     """Revert NC to previous CAP lifecycle step."""
     nc = _nc_in_scope_or_404(request, ncid)
     _work_or_403(request, nc["audit_id"])
-    new_status = _check_locked(ds.revert_cap_status, ncid)
+    new_status = _check_locked(ds.revert_cap_status, ncid, actor_id=_uid(request))
     if new_status is None:
         raise HTTPException(404, "Non-conformance not found")
     ds.log_activity(_uid(request), "revert_cap", "grid_non_conformances", ncid, new_status)
@@ -1580,7 +1592,7 @@ async def api_nc_evidence_link(request: Request, ncid: int):
         db.close()
     if same_audit is None:
         raise HTTPException(404, "Evidence file not found for this audit")
-    link_id = ds.link_evidence_to_nc(
+    link_id = _check_locked(ds.link_evidence_to_nc,
         ncid, int(eid),
         linked_by=_uid(request),
         notes=body.get("notes"),
@@ -1604,9 +1616,43 @@ async def api_nc_evidence_unlink(request: Request, ncid: int, link_id: int):
         db.close()
     if link is None or link["nc_id"] != ncid:
         raise HTTPException(404, "NC evidence link not found")
-    ds.unlink_evidence_from_nc(link_id)
+    _check_locked(ds.unlink_evidence_from_nc, link_id, actor_id=_uid(request))
     ds.log_activity(_uid(request), "unlink_nc_evidence", "grid_nc_evidence", link_id)
     return JSONResponse({"ok": True})
+
+
+# ── Finding history and comments (audit workflow plan, B1 and B2) ────────────
+
+@router.get("/api/ncs/{ncid}/history")
+@require_capability("grid.finding.view")
+async def api_nc_history(request: Request, ncid: int):
+    _nc_in_scope_or_404(request, ncid)
+    return JSONResponse(ds.list_nc_events(ncid))
+
+
+@router.get("/api/ncs/{ncid}/comments")
+@require_capability("grid.finding.view")
+async def api_nc_comments(request: Request, ncid: int):
+    _nc_in_scope_or_404(request, ncid)
+    return JSONResponse(ds.list_nc_comments(ncid))
+
+
+@router.post("/api/ncs/{ncid}/comments")
+@require_capability("grid.finding.comment")
+async def api_nc_comment_add(request: Request, ncid: int):
+    """Anyone who may read the finding may discuss it, an external auditor included (their one write besides control
+    comments); refused once the audit is locked."""
+    _nc_in_scope_or_404(request, ncid)
+    body = await _json_body(request)
+    content = body.get("content")
+    if not isinstance(content, str):
+        raise HTTPException(422, "Write a comment first.")
+    try:
+        cmid = _check_locked(ds.add_nc_comment, ncid, _uid(request), content)
+    except ds.FindingRefused as exc:
+        raise HTTPException(422, str(exc)) from exc
+    ds.log_activity(_uid(request), "add_nc_comment", "grid_nc_comments", cmid, f"finding {ncid}")
+    return JSONResponse({"id": cmid}, status_code=201)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2713,7 +2759,7 @@ async def api_audit_create_followup(request: Request, aid: int):
     carry = body.get("carry_forward_ncs", True)
     nc_count = 0
     if carry:
-        nc_count = ds.carry_forward_ncs(aid, new_aid)
+        nc_count = ds.carry_forward_ncs(aid, new_aid, actor_id=_uid(request))
         if nc_count:
             ds.log_activity(_uid(request), "carry_forward_ncs", "grid_non_conformances",
                             new_aid, f"{nc_count} NCs from audit {aid}")

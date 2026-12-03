@@ -4567,6 +4567,28 @@ CREATE TABLE IF NOT EXISTS grid_audit_team (
 );
 CREATE INDEX IF NOT EXISTS idx_grid_audit_team_user ON grid_audit_team(user_id, audit_id);
 
+-- ── GRID: what happened to a finding, and the discussion on it (audit workflow plan, B1 and B2) ──────────────────
+-- One event row per change, written in the same transaction as the change. Edits name the field, never the old text.
+CREATE TABLE IF NOT EXISTS grid_nc_events (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    nc_id            INTEGER NOT NULL REFERENCES grid_non_conformances(id) ON DELETE CASCADE,
+    actor_id         INTEGER REFERENCES users(id),
+    action           TEXT NOT NULL,
+    from_value       TEXT,
+    to_value         TEXT,
+    detail           TEXT,
+    created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_grid_nc_events ON grid_nc_events(nc_id, id);
+CREATE TABLE IF NOT EXISTS grid_nc_comments (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    nc_id            INTEGER NOT NULL REFERENCES grid_non_conformances(id) ON DELETE CASCADE,
+    user_id          INTEGER REFERENCES users(id),
+    content          TEXT NOT NULL,
+    created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_grid_nc_comments ON grid_nc_comments(nc_id, id);
+
 -- ── GRID: Reusing an earlier audit (plan 25, CISO 02) ──────────────────
 -- An audit lead applies reviewed answers and current proof from an earlier audit to this one, as suggestions the
 -- target still reviews. A decision keeps who, when, both snapshots and what it created, so it can be undone while
@@ -7051,6 +7073,11 @@ _COLUMN_MIGRATIONS = [
         ("grid_audits", "locked_at", "TEXT"),
         ("grid_audits", "locked_by", "INTEGER REFERENCES users(id)"),
         ("grid_audits", "first_signed_at", "TEXT"),
+        # Audit workflow plan B6 and C1: a per-audit finding number (the counter is never wound back, so a deleted
+        # finding's number is not re-used) and when a control last changed status
+        ("grid_audits", "nc_seq", "INTEGER DEFAULT 0"),
+        ("grid_non_conformances", "ref_no", "INTEGER"),
+        ("grid_controls", "status_changed_at", "TEXT"),
         # ARIA document lifecycle
         ("aria_documents", "ai_draft_body", "TEXT"),
         ("aria_documents", "file_path", "TEXT"),
@@ -7694,6 +7721,36 @@ def _backfill_grid_audit_team(conn) -> None:
         logging.getLogger("oneforall.migrations").info("Put %s audit lead(s) on their audit team.", added)
 
 
+_GRID_NC_REF_KEY = "grid.nc_ref.backfill.v1"
+
+
+def _backfill_grid_nc_refs(conn) -> None:
+    """Number each audit's existing findings F-001, F-002... in the order they were raised, and set the audit's
+    counter past them. Runs ONCE per schema (a marker row in `settings`); later findings take their number when raised."""
+    import logging
+    from core.best_effort import attempt
+    if conn.execute("SELECT 1 FROM settings WHERE key = %s", (_GRID_NC_REF_KEY,)).fetchone():
+        return
+    with attempt(conn, "numbering of existing GRID findings"):
+        rows = conn.execute(
+            "SELECT nc.id, nc.audit_id, nc.ref_no, COALESCE(a.nc_seq, 0) AS seq FROM grid_non_conformances nc "
+            "JOIN grid_audits a ON a.id = nc.audit_id ORDER BY nc.audit_id, nc.created_at, nc.id").fetchall()
+        top: dict = {}
+        for r in rows:
+            top[r["audit_id"]] = max(top.get(r["audit_id"], r["seq"]), r["seq"], r["ref_no"] or 0)
+        numbered = 0
+        for r in rows:
+            if r["ref_no"] is None:
+                top[r["audit_id"]] += 1
+                conn.execute("UPDATE grid_non_conformances SET ref_no = %s WHERE id = %s", (top[r["audit_id"]], r["id"]))
+                numbered += 1
+        for audit_id, seq in top.items():
+            conn.execute("UPDATE grid_audits SET nc_seq = %s WHERE id = %s", (seq, audit_id))
+        conn.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
+                     (_GRID_NC_REF_KEY, "done"))
+        logging.getLogger("oneforall.migrations").info("Numbered %s existing GRID finding(s).", numbered)
+
+
 class RequiredTenantMigrationError(RuntimeError):
     """A tenant cannot safely serve requests until this migration succeeds."""
 
@@ -7774,6 +7831,7 @@ def _run_sqlite_alters(conn):
     _backfill_owner_units(conn)
     _backfill_evidence_owner(conn)
     _backfill_grid_audit_team(conn)
+    _backfill_grid_nc_refs(conn)
     conn.commit()
 
     # ── Create indexes that depend on migrated columns ──
@@ -7793,6 +7851,7 @@ def _run_sqlite_alters(conn):
         # equivalent runner. Keep both copies in sync if either changes.
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_items_policy_version ON evidence_items(aria_policy_version_id) WHERE aria_policy_version_id IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_grid_evidence_control_version ON grid_evidence_files(control_id, aria_policy_version_id) WHERE aria_policy_version_id IS NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_grid_nc_ref ON grid_non_conformances(audit_id, ref_no) WHERE ref_no IS NOT NULL",
         # PLAN-35 T09: also a correctness constraint (emit()'s dedup_key
         # checkpoint), duplicated in _run_pg_alters() below for the same
         # reason as the two indexes directly above.
@@ -9284,6 +9343,7 @@ def _run_pg_alters(conn) -> None:
     _backfill_owner_units(conn)
     _backfill_evidence_owner(conn)
     _backfill_grid_audit_team(conn)
+    _backfill_grid_nc_refs(conn)
     conn.commit()
     # PLAN-35: correctness constraints on version-keyed evidence columns that
     # were just added above. _run_sqlite_alters' _POST_MIGRATION_INDEXES has
@@ -9292,6 +9352,7 @@ def _run_pg_alters(conn) -> None:
     for idx_sql in (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_items_policy_version ON evidence_items(aria_policy_version_id) WHERE aria_policy_version_id IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_grid_evidence_control_version ON grid_evidence_files(control_id, aria_policy_version_id) WHERE aria_policy_version_id IS NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_grid_nc_ref ON grid_non_conformances(audit_id, ref_no) WHERE ref_no IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_events_dedup_key ON events(dedup_key) WHERE dedup_key IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_event_user ON notifications(source_event_id, user_id) WHERE source_event_id IS NOT NULL",
         "CREATE INDEX IF NOT EXISTS idx_aiia_application ON sentinel_aiia(application_id)",

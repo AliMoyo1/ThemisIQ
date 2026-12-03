@@ -1,5 +1,5 @@
 {
-  "route_count": 1328,
+  "route_count": 1332,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -18016,6 +18016,34 @@
       "notes": ""
     },
     {
+      "path": "/grid/api/audits/{aid}/tracking",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "module.grid.access"
+      ],
+      "roles_by_capability": {
+        "module.grid.access": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "dpo",
+          "external_auditor",
+          "grc_officer",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [
+        "grid"
+      ],
+      "name": "api_audit_tracking",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/grid/api/audits/{aid}/unlock",
       "methods": [
         "POST"
@@ -19158,6 +19186,54 @@
       "notes": ""
     },
     {
+      "path": "/grid/api/ncs/{ncid}/comments",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.view"
+      ],
+      "roles_by_capability": {
+        "grid.finding.view": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_nc_comments",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/ncs/{ncid}/comments",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.comment"
+      ],
+      "roles_by_capability": {
+        "grid.finding.comment": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_nc_comment_add",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/grid/api/ncs/{ncid}/evidence",
       "methods": [
         "GET"
@@ -19244,6 +19320,30 @@
       },
       "license_modules_required": [],
       "name": "api_nc_evidence_unlink",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/ncs/{ncid}/history",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.view"
+      ],
+      "roles_by_capability": {
+        "grid.finding.view": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_nc_history",
       "maturity": "",
       "notes": ""
     },
