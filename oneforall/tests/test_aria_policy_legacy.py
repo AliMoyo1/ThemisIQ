@@ -364,6 +364,26 @@ def test_upload_document_revision_refuses_on_a_managed_document(test_db, two_org
     assert result.status_code == 409
 
 
+def test_upload_document_revision_requires_edit_rights_for_a_visible_legacy_row(
+        test_db, two_orgs, _mock_auth):
+    _user(test_db, 3, org_id=1, bu_id=100, username="other_author")
+    _role(test_db, 3, "policy_author")
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Draft")
+    request = _request_as(_mock_auth, _actor(test_db, 3))
+    result = _run(routes.upload_document_revision(
+        request, "DOC-0099", file=_fake_upload("revision.docx", b"file"), notes=""))
+    assert result.status_code == 404
+
+
+def test_upload_document_revision_masks_an_unscoped_foreign_legacy_row(test_db, two_orgs, _mock_auth):
+    _make_document(test_db, org_id=None, bu_id=None, managed=0,
+                   owner_user_id=two_orgs["outsider"]["id"], status="Draft")
+    request = _request_as(_mock_auth, two_orgs["author"])
+    result = _run(routes.upload_document_revision(
+        request, "DOC-0099", file=_fake_upload("revision.docx", b"file"), notes=""))
+    assert result.status_code == 404
+
+
 def test_apply_template_to_document_refuses_on_a_managed_document(test_db, two_orgs, _mock_auth):
     _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=1)
     request = _request_as(_mock_auth, two_orgs["author"])
@@ -372,13 +392,89 @@ def test_apply_template_to_document_refuses_on_a_managed_document(test_db, two_o
 
 
 def test_apply_template_to_document_refuses_an_out_of_scope_template(test_db, two_orgs, _mock_auth):
-    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0)
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Draft")
     test_db.execute("UPDATE aria_documents SET file_path='doc.docx' WHERE doc_id='DOC-0099'")
     test_db.commit()
     other_org_tpl = _make_template(test_db, name="OtherOrgTpl", org_id=2)
     request = _request_as(_mock_auth, two_orgs["author"])
     result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=other_org_tpl))
     assert result.status_code == 404
+
+
+def test_apply_template_requires_edit_rights_even_for_a_visible_document(test_db, two_orgs, _mock_auth):
+    _user(test_db, 3, org_id=1, bu_id=100, username="other_author")
+    _role(test_db, 3, "policy_author")
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Draft")
+    request = _request_as(_mock_auth, _actor(test_db, 3))
+    result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=1))
+    assert result.status_code == 404
+
+
+def test_apply_template_cannot_restyle_another_organizations_unscoped_legacy_document(
+        test_db, two_orgs, _mock_auth):
+    _make_document(test_db, org_id=None, bu_id=None, managed=0,
+                   owner_user_id=two_orgs["outsider"]["id"], status="Draft")
+    request = _request_as(_mock_auth, two_orgs["author"])
+    result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=1))
+    assert result.status_code == 404
+
+
+def test_apply_template_keeps_reviewed_legacy_artifact_unchanged(test_db, two_orgs, _mock_auth):
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Approved")
+    old_template = _make_template(test_db, name="OldTpl", org_id=1)
+    test_db.execute("UPDATE aria_documents SET file_path='source.docx', branded_file_path='signed.docx', "
+                    "template_id=%s WHERE doc_id='DOC-0099'", (old_template,))
+    test_db.commit()
+    request = _request_as(_mock_auth, two_orgs["author"])
+    result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=1))
+    assert result.status_code == 409
+    row = test_db.execute("SELECT branded_file_path, template_id FROM aria_documents WHERE doc_id='DOC-0099'").fetchone()
+    assert (row["branded_file_path"], row["template_id"]) == ("signed.docx", old_template)
+
+
+def test_apply_template_can_restyle_an_owned_legacy_draft(test_db, two_orgs, _mock_auth, monkeypatch, tmp_path):
+    from docx import Document
+
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Draft")
+    _make_template(test_db, name="OurTpl", org_id=1)
+    monkeypatch.setattr(routes, "ARIA_UPLOAD_DIR", tmp_path)
+    Document().save(tmp_path / "source.docx")
+    test_db.execute("UPDATE aria_documents SET file_path='source.docx' WHERE doc_id='DOC-0099'")
+    test_db.commit()
+    request = _request_as(_mock_auth, two_orgs["author"])
+    template_id = test_db.execute("SELECT id FROM aria_doc_templates WHERE name='OurTpl'").fetchone()["id"]
+    result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=template_id))
+    assert result.status_code == 200, result.body
+    row = test_db.execute("SELECT branded_file_path, template_id FROM aria_documents WHERE doc_id='DOC-0099'").fetchone()
+    assert row["template_id"] == template_id
+    assert (tmp_path / row["branded_file_path"]).is_file()
+
+
+def test_apply_template_does_not_replace_a_document_approved_during_render(
+        test_db, two_orgs, _mock_auth, monkeypatch, tmp_path):
+    from docx import Document
+    from modules.aria import policy_design_renderer
+
+    _make_document(test_db, owner_user_id=two_orgs["author"]["id"], managed=0, status="Draft")
+    template_id = _make_template(test_db, name="OurTpl", org_id=1)
+    monkeypatch.setattr(routes, "ARIA_UPLOAD_DIR", tmp_path)
+    Document().save(tmp_path / "source.docx")
+    test_db.execute("UPDATE aria_documents SET file_path='source.docx' WHERE doc_id='DOC-0099'")
+    test_db.commit()
+    original_apply = policy_design_renderer.apply_profile
+
+    def approve_during_render(document, profile):
+        test_db.execute("UPDATE aria_documents SET status='Approved' WHERE doc_id='DOC-0099'")
+        test_db.commit()
+        return original_apply(document, profile)
+
+    monkeypatch.setattr(policy_design_renderer, "apply_profile", approve_during_render)
+    request = _request_as(_mock_auth, two_orgs["author"])
+    result = _run(routes.apply_template_to_document(request, "DOC-0099", template_id=template_id))
+    assert result.status_code == 409
+    row = test_db.execute("SELECT status, branded_file_path FROM aria_documents WHERE doc_id='DOC-0099'").fetchone()
+    assert row["status"] == "Approved" and row["branded_file_path"] is None
+    assert list(tmp_path.glob("branded_*.docx")) == []
 
 
 # ─────────────────────────────────────────────────────────────────────────

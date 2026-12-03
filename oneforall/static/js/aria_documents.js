@@ -325,7 +325,8 @@ async function openEditModal(doc) {
   document.getElementById('edit-lifecycle-approver').textContent = doc.approver || '—';
   document.getElementById('edit-save-btn').textContent = isManaged ? 'Save metadata' : 'Save changes';
   document.getElementById('edit-legacy-upload-section').style.display = isManaged ? 'none' : '';
-  document.getElementById('edit-legacy-template-section').style.display = isManaged ? 'none' : '';
+  document.getElementById('edit-legacy-template-section').style.display =
+    isManaged || (doc.status || '').toLowerCase() !== 'draft' ? 'none' : '';
   document.getElementById('edit-managed-panel').style.display = isManaged ? '' : 'none';
   if (isManaged) {
     document.getElementById('edit-workbench-link').href = '/aria/documents/' + encodeURIComponent(doc.doc_id) + '/workbench';
