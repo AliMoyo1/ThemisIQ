@@ -87,7 +87,7 @@ def test_a_rejection_needs_a_reason_and_reaches_the_uploader(login_as, live_app,
     problems = _watch(page)
     page.goto(f"{live_app}/grid/audits/{team_world['audit']}")
     page.locator(".ctrl-row", has_text="T." + team_world["tag"]).click()
-    page.get_by_role("button", name="Reject").first.click()
+    page.locator("#ctrlDetailPanel").get_by_role("button", name="Reject", exact=True).first.click()
     page.locator("textarea[name=comments]").fill("Covers Q2, not Q3")
     page.locator(".modal-box").get_by_role("button", name="Reject").click()
     page.wait_for_function(

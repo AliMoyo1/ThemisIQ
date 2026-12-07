@@ -379,6 +379,51 @@ def test_audit_team_backfill_review_and_external_scope_run_on_real_postgres(pg):
         db.close()
 
 
+def test_findings_tracker_and_control_tracking_run_on_real_postgres(pg):
+    """Finding numbers (the once-per-schema back-fill, the per-audit counter and its unique index), history written with
+    each change, comments, the control status stamp and the tracking counts behave on PostgreSQL as on SQLite
+    (plans/2026-11-audit-workflow-improvements-plan.md, workstreams B and C)."""
+    from modules.grid import data_service as ds
+    from modules.grid.tracking import audit_tracking
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        lead = db.execute("INSERT INTO users (username, email, full_name, password_hash, is_active) "
+                          "VALUES ('pg-track-lead', 'pg-track-lead@example.test', 'Track Lead', 'x', 1) "
+                          "RETURNING id").fetchone()[0]
+        audit = db.execute("INSERT INTO grid_audits (name, lead_id) VALUES ('Tracked audit', %s) RETURNING id",
+                           (lead,)).fetchone()[0]
+        for title, when in (("Second", "2026-01-02 09:00:00"), ("First", "2026-01-01 09:00:00")):
+            db.execute("INSERT INTO grid_non_conformances (audit_id, title, created_at) VALUES (%s, %s, %s)",
+                       (audit, title, when))
+        control = db.execute("INSERT INTO grid_controls (audit_id, control_id, name) VALUES (%s, 'A.1', 'Access') "
+                             "RETURNING id", (audit,)).fetchone()[0]
+        db.execute("DELETE FROM settings WHERE key=%s", (pg._GRID_NC_REF_KEY,))
+        pg._backfill_grid_nc_refs(db)
+        db.commit()
+        refs = [(r[0], r[1]) for r in db.execute("SELECT title, ref_no FROM grid_non_conformances WHERE audit_id=%s "
+                                             "ORDER BY ref_no", (audit,)).fetchall()]
+        assert refs == [("First", 1), ("Second", 2)]
+        with pytest.raises(pg.IntegrityError):
+            db.execute("INSERT INTO grid_non_conformances (audit_id, title, ref_no) VALUES (%s, 'Copy', 2)", (audit,))
+        db.rollback()
+    finally:
+        db.close()
+
+    ncid = ds.create_nc({"audit_id": audit, "title": "Third", "severity": "major"}, actor_id=lead)
+    assert ds.get_nc(ncid)["ref_no"] == 3
+    ds.update_nc(ncid, {"severity": "critical", "description": "Rewritten"}, actor_id=lead)
+    ds.add_nc_comment(ncid, lead, "Checked on PostgreSQL")
+    assert [(e["action"], e["actor_name"]) for e in ds.list_nc_events(ncid)] == [
+        ("raised", "Track Lead"), ("edited", "Track Lead"), ("edited", "Track Lead"), ("commented", "Track Lead")]
+    assert [c["content"] for c in ds.list_nc_comments(ncid)] == ["Checked on PostgreSQL"]
+
+    ds.update_control(control, {"status": "In Progress"})
+    t = audit_tracking(audit)
+    assert t["tiles"]["total"] == 1 and t["waiting"]["unassigned"] == 1
+    assert t["controls"][str(control)]["days"] == 0 and t["controls"][str(control)]["at_least"] is False
+
+
 def test_template_design_and_logo_library_run_on_real_postgres(pg, tmp_path):
     """The template design columns and the organization logo library exist after a fresh start, and adding, choosing
     and removing a logo behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md, D10, D11)."""

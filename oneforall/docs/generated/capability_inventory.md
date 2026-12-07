@@ -842,6 +842,7 @@ The `Maturity / notes` column comes from the human-reviewed `docs/capability_ann
 | POST | `/grid/api/audits/{aid}/team` | capability | grid.control.assign | grid.control.assign: audit_lead, super_admin | - |  |
 | GET | `/grid/api/audits/{aid}/team/candidates` | capability | grid.control.assign | grid.control.assign: audit_lead, super_admin | - |  |
 | DELETE | `/grid/api/audits/{aid}/team/{user_id}` | capability | grid.control.assign | grid.control.assign: audit_lead, super_admin | - |  |
+| GET | `/grid/api/audits/{aid}/tracking` | capability | module.grid.access | module.grid.access: audit_lead, auditor, compliance_manager, dpo, external_auditor, grc_officer, super_admin | grid |  |
 | POST | `/grid/api/audits/{aid}/unlock` | capability | grid.audit.delete | grid.audit.delete: super_admin | - |  |
 | POST | `/grid/api/audits/{audit_id}/ai-checklist` | capability | grid.control.assign | grid.control.assign: audit_lead, super_admin | - |  |
 | GET | `/grid/api/controls` | capability | module.grid.access | module.grid.access: audit_lead, auditor, compliance_manager, dpo, external_auditor, grc_officer, super_admin | grid |  |
@@ -889,10 +890,13 @@ The `Maturity / notes` column comes from the human-reviewed `docs/capability_ann
 | GET | `/grid/api/ncs/{ncid}` | capability | grid.finding.view | grid.finding.view: audit_lead, auditor, compliance_manager, external_auditor, super_admin | - |  |
 | PUT | `/grid/api/ncs/{ncid}` | capability | grid.finding.raise | grid.finding.raise: audit_lead, auditor, super_admin | - |  |
 | PUT | `/grid/api/ncs/{ncid}/advance` | capability | grid.finding.verify | grid.finding.verify: audit_lead, auditor, super_admin | - |  |
+| GET | `/grid/api/ncs/{ncid}/comments` | capability | grid.finding.view | grid.finding.view: audit_lead, auditor, compliance_manager, external_auditor, super_admin | - |  |
+| POST | `/grid/api/ncs/{ncid}/comments` | capability | grid.finding.comment | grid.finding.comment: audit_lead, auditor, compliance_manager, external_auditor, super_admin | - |  |
 | GET | `/grid/api/ncs/{ncid}/evidence` | capability | grid.finding.view | grid.finding.view: audit_lead, auditor, compliance_manager, external_auditor, super_admin | - |  |
 | POST | `/grid/api/ncs/{ncid}/evidence` | capability | grid.finding.raise | grid.finding.raise: audit_lead, auditor, super_admin | - |  |
 | GET | `/grid/api/ncs/{ncid}/evidence/available` | capability | grid.finding.raise | grid.finding.raise: audit_lead, auditor, super_admin | - |  |
 | DELETE | `/grid/api/ncs/{ncid}/evidence/{link_id}` | capability | grid.finding.raise | grid.finding.raise: audit_lead, auditor, super_admin | - |  |
+| GET | `/grid/api/ncs/{ncid}/history` | capability | grid.finding.view | grid.finding.view: audit_lead, auditor, compliance_manager, external_auditor, super_admin | - |  |
 | PUT | `/grid/api/ncs/{ncid}/mgmt-response` | capability | grid.finding.mgmt_decide | grid.finding.mgmt_decide: audit_lead, compliance_manager, super_admin | - |  |
 | PUT | `/grid/api/ncs/{ncid}/revert` | capability | grid.finding.verify | grid.finding.verify: audit_lead, auditor, super_admin | - |  |
 | GET | `/grid/api/policy-requests` | capability | grid.nc.manage | grid.nc.manage: audit_lead, super_admin | - |  |
