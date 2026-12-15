@@ -73,6 +73,11 @@ def assign(actor: dict, audit_id: int, *, assignee_id: int, due_date: str | None
         if isinstance(db, _SqliteConnWrapper):
             db.execute("BEGIN IMMEDIATE")
         audit = _audit(db, actor, audit_id)
+        if not isinstance(db, _SqliteConnWrapper):
+            # Serialize with the audit-lock UPDATE, not only other assignments.
+            locked = db.execute("SELECT is_locked FROM grid_audits WHERE id=%s FOR UPDATE",
+                                (audit_id,)).fetchone()
+            audit["is_locked"] = locked["is_locked"]
         if audit["is_locked"]:
             raise HTTPException(423, "Audit is locked")
         person = _person(db, actor, assignee_id)

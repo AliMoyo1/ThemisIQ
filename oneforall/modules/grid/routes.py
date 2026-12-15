@@ -1253,7 +1253,7 @@ async def api_audit_package(request: Request, audit_id: int):
     db = get_db()
     try:
         checklist = [dict(r) for r in db.execute(
-            "SELECT ei.id, ei.control_id, ei.name, ei.required FROM grid_evidence_items ei "
+            "SELECT ei.id, ei.control_id, ei.name, ei.description, ei.required FROM grid_evidence_items ei "
             "JOIN grid_controls c ON c.id=ei.control_id WHERE c.audit_id=%s ORDER BY ei.control_id, ei.id",
             (audit_id,),
         ).fetchall() if int(r["control_id"]) in selected]

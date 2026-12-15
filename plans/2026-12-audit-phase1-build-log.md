@@ -23,4 +23,6 @@ On head `39734b70`, PostgreSQL, browser smoke, secret scan, JS and dependency ch
 
 A4 review: the heatmap briefly counted a historical finding with a NULL stage in the Open cell while the linked finding filter uses exact `cap_status='Open'`. It now reports that record as unclassified, so the linked set and number agree. A regression test with a NULL stage passed locally. This correction also requires exact-head CI.
 
+Final package review added checklist descriptions and the finding's recorded description, cause, actions, management response, verification and dates to `findings.csv`; the previous summary-only columns would have required an auditor to return to the app. CSV cells remain formula guarded. PostgreSQL bulk assignment now locks the audit row before checking `is_locked`, serializing with a concurrent audit lock. The updated focused package, export-safety and assignment tests pass locally. Final exact-head CI is pending.
+
 Do not mark a phase complete from local focused checks. Browser, PostgreSQL, full backend and exact-head CI evidence belong in this ledger when run.

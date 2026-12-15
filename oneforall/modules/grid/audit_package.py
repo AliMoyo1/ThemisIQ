@@ -39,7 +39,7 @@ def _csv(headers: list[str], rows: list[list]) -> str:
 
 
 def _utc(value) -> str:
-    return value.isoformat() if value else ""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value) if value is not None else ""
 
 
 def build_package(audit: dict, controls: list[dict], findings: list[dict], files: list[dict],
@@ -135,18 +135,29 @@ def build_package(audit: dict, controls: list[dict], findings: list[dict], files
                 checklist_by_control.setdefault(int(item["control_id"]), []).append(item)
             add_text("checklist.csv", _csv(
                 ["audit_id", "control_id", "control_ref", "control_name", "control_status", "risk_level",
-                 "assignee", "due_date", "checklist_item_id", "checklist_item", "required"],
+                 "assignee", "due_date", "checklist_item_id", "checklist_item", "checklist_description", "required"],
                 [[audit["id"], c["id"], c.get("control_id"), c.get("name"), c.get("status"),
                   c.get("risk_level"), c.get("assignee_name"), _utc(c.get("due_date")),
                   item.get("id") if item else "", item.get("name") if item else "",
+                  item.get("description") if item else "",
                   item.get("required") if item else ""]
                  for c in controls for item in (checklist_by_control.get(int(c["id"])) or [None])]))
             add_text("findings.csv", _csv(
                 ["finding_id", "reference", "control_id", "title", "severity", "status", "cap_status",
-                 "assigned_to", "due_date", "created_at"],
+                 "description", "assigned_to", "root_cause", "corrective_action", "preventive_action",
+                 "due_date", "target_date", "response_deadline", "mgmt_response", "mgmt_response_status",
+                 "mgmt_response_by", "mgmt_response_at", "effectiveness_review", "verification_notes",
+                 "verified_by", "verified_at", "closed_at", "source_finding_id", "created_at"],
                 [[n.get("id"), n.get("ref_no"), n.get("control_id"), n.get("title"),
-                  n.get("severity"), n.get("status"), n.get("cap_status"), n.get("assigned_name"),
-                  _utc(n.get("due_date")), _utc(n.get("created_at"))] for n in findings]))
+                  n.get("severity"), n.get("status"), n.get("cap_status"), n.get("description"),
+                  n.get("assigned_name"), n.get("root_cause"), n.get("corrective_action"),
+                  n.get("preventive_action"), _utc(n.get("due_date")), _utc(n.get("target_date")),
+                  _utc(n.get("response_deadline")), n.get("mgmt_response"), n.get("mgmt_response_status"),
+                  n.get("mgmt_response_by_name"), _utc(n.get("mgmt_response_at")),
+                  n.get("effectiveness_review"), n.get("verification_notes"), n.get("verified_by_name"),
+                  _utc(n.get("verified_at")), _utc(n.get("closed_at")), n.get("source_nc_id"),
+                  _utc(n.get("created_at"))]
+                 for n in findings]))
             add_text("manifest.json", json.dumps(manifest, sort_keys=True, default=str, indent=2))
             add_text("README.txt", (
                 f"ThemisIQ audit review copy\nAudit: {audit.get('name') or audit['id']}\n"

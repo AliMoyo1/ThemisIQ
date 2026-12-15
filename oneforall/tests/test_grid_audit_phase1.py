@@ -33,8 +33,10 @@ def test_package_is_complete_scoped_formula_safe_and_verifies_bytes(tmp_path):
         return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
     result = build_package({"id": 2, "name": "Test audit"}, controls,
-                           [{"id": 10, "control_id": 3, "title": "Finding"}], files,
-                           [{"id": 9, "control_id": 3, "name": "Proof required", "required": 1}],
+                           [{"id": 10, "control_id": 3, "title": "Finding",
+                             "root_cause": "=unsafe()", "due_date": "2026-12-20"}], files,
+                           [{"id": 9, "control_id": 3, "name": "Proof required",
+                             "description": "Signed approval", "required": 1}],
                            actor_id=1, filters={}, resolve_file=resolve)
     try:
         names, manifest, index = _package_rows(result)
@@ -44,6 +46,11 @@ def test_package_is_complete_scoped_formula_safe_and_verifies_bytes(tmp_path):
         assert len(index) == 3, "the control without evidence remains in the index"
         assert {row["file_status"] for row in index} == {"Approved", "Rejected", ""}
         assert index[0]["control_name"] == "'=BAD()"
+        with zipfile.ZipFile(result) as archive:
+            finding = next(csv.DictReader(io.StringIO(archive.read("findings.csv").decode())))
+            checklist = next(csv.DictReader(io.StringIO(archive.read("checklist.csv").decode())))
+        assert finding["root_cause"] == "'=unsafe()" and finding["due_date"] == "2026-12-20"
+        assert checklist["checklist_description"] == "Signed approval"
         assert not any(".." in name for name in names)
         assert all(item["recorded_sha256_verified"] for item in manifest["files"])
     finally:
