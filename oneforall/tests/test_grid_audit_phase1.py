@@ -84,6 +84,10 @@ def test_package_bounds_file_count_and_bytes_before_serving(tmp_path, monkeypatc
     with pytest.raises(PackageUnavailable, match="limit"):
         build_package({"id": 2}, controls, [], files, [], actor_id=1, filters={},
                       resolve_file=lambda row: (path, None))
+    monkeypatch.setattr(audit_package, "MAX_ROWS", 1)
+    with pytest.raises(PackageUnavailable, match="records"):
+        build_package({"id": 2}, controls, [], files, [], actor_id=1, filters={},
+                      resolve_file=lambda row: (path, None))
     assert not list(tmp_path.glob("themisiq-audit-*.zip"))
 
 

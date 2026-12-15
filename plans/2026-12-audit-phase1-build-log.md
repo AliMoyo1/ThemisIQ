@@ -17,4 +17,6 @@ On 2026-12-14 I compared public audit workflow approaches. [CISO Assistant Commu
 
 Local verification on 2026-12-14: seven new backend cases passed; GRID finding/team/report regression selection passed. The new GRID browser journey and the Analytics browser cases passed after fixing a missing `showToast` call. The full backend suite is still running. Docker Desktop is unavailable locally, so the disposable PostgreSQL test is queued in CI. None of these results establishes production deployment or audit sign-off.
 
+First PR #63 CI head `e088737b`: PostgreSQL ordinary-role/security, browser smoke, secret scan, JS and dependency jobs passed. The backend job stopped at the capability-inventory drift gate before running pytest. Regenerated the inventory for the new routes. An additional archive review found quadratic checklist grouping and no metadata-row cap; the builder now groups checklist items once and refuses over 10,000 combined records without truncation. These updates require a new exact-head CI run.
+
 Do not mark a phase complete from local focused checks. Browser, PostgreSQL, full backend and exact-head CI evidence belong in this ledger when run.

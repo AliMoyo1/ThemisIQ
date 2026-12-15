@@ -18,6 +18,7 @@ from pathlib import Path
 from core.report_kit.identity import csv_row
 
 MAX_FILES = 1000
+MAX_ROWS = 10000
 MAX_UNCOMPRESSED = 256 * 1024 * 1024
 CHUNK = 1024 * 1024
 
@@ -32,6 +33,8 @@ def _csv(headers: list[str], rows: list[list]) -> str:
     writer.writerow(headers)
     for row in rows:
         writer.writerow(csv_row(row))
+        if out.tell() > MAX_UNCOMPRESSED:
+            raise PackageUnavailable("Package metadata exceeds the 256 MiB limit; narrow the filters")
     return out.getvalue()
 
 
@@ -49,6 +52,8 @@ def build_package(audit: dict, controls: list[dict], findings: list[dict], files
     """
     if len(files) > MAX_FILES:
         raise PackageUnavailable(f"Package contains more than {MAX_FILES} files; narrow the filters")
+    if sum(map(len, (controls, findings, files, checklist))) > MAX_ROWS:
+        raise PackageUnavailable(f"Package contains more than {MAX_ROWS} records; narrow the filters")
     selected_ids = {int(c["id"]) for c in controls}
     controls_by_id = {int(c["id"]): c for c in controls}
     if any(int(f["control_id"]) not in selected_ids for f in files):
@@ -74,6 +79,14 @@ def build_package(audit: dict, controls: list[dict], findings: list[dict], files
         index_rows = []
         total = 0
         with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=False) as archive:
+            def add_text(name: str, content: str) -> None:
+                nonlocal total
+                size = len(content.encode("utf-8"))
+                if total + size > MAX_UNCOMPRESSED:
+                    raise PackageUnavailable("Package exceeds the 256 MiB limit; narrow the filters")
+                archive.writestr(name, content)
+                total += size
+
             for file in files:
                 resolved = resolve_file(file)
                 if not resolved:
@@ -114,25 +127,28 @@ def build_package(audit: dict, controls: list[dict], findings: list[dict], files
                 if int(control["id"]) not in with_files:
                     index_rows.append([control["id"], control.get("control_id"), control.get("name"),
                                        "", "", "", "", "", "", ""])
-            archive.writestr("index.csv", _csv(
+            add_text("index.csv", _csv(
                 ["control_id", "control_ref", "control_name", "evidence_id", "original_name", "file_status",
                  "version", "archive_path", "sha256", "bytes"], index_rows))
-            archive.writestr("checklist.csv", _csv(
+            checklist_by_control = {}
+            for item in checklist:
+                checklist_by_control.setdefault(int(item["control_id"]), []).append(item)
+            add_text("checklist.csv", _csv(
                 ["audit_id", "control_id", "control_ref", "control_name", "control_status", "risk_level",
                  "assignee", "due_date", "checklist_item_id", "checklist_item", "required"],
                 [[audit["id"], c["id"], c.get("control_id"), c.get("name"), c.get("status"),
                   c.get("risk_level"), c.get("assignee_name"), _utc(c.get("due_date")),
                   item.get("id") if item else "", item.get("name") if item else "",
                   item.get("required") if item else ""]
-                 for c in controls for item in ([r for r in checklist if int(r["control_id"]) == int(c["id"])] or [None])]))
-            archive.writestr("findings.csv", _csv(
+                 for c in controls for item in (checklist_by_control.get(int(c["id"])) or [None])]))
+            add_text("findings.csv", _csv(
                 ["finding_id", "reference", "control_id", "title", "severity", "status", "cap_status",
                  "assigned_to", "due_date", "created_at"],
                 [[n.get("id"), n.get("ref_no"), n.get("control_id"), n.get("title"),
                   n.get("severity"), n.get("status"), n.get("cap_status"), n.get("assigned_name"),
                   _utc(n.get("due_date")), _utc(n.get("created_at"))] for n in findings]))
-            archive.writestr("manifest.json", json.dumps(manifest, sort_keys=True, default=str, indent=2))
-            archive.writestr("README.txt", (
+            add_text("manifest.json", json.dumps(manifest, sort_keys=True, default=str, indent=2))
+            add_text("README.txt", (
                 f"ThemisIQ audit review copy\nAudit: {audit.get('name') or audit['id']}\n"
                 f"Audit ID: {audit['id']}\nExported at (UTC): {manifest['created_at_utc']}\n"
                 f"Exported by user ID: {actor_id}\nFilters: {json.dumps(filters, sort_keys=True)}\n"

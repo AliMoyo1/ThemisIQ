@@ -1,5 +1,5 @@
 {
-  "route_count": 1332,
+  "route_count": 1337,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -18085,6 +18085,95 @@
       "notes": ""
     },
     {
+      "path": "/grid/api/audits/{audit_id}/control-assignments",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.control.assign"
+      ],
+      "roles_by_capability": {
+        "grid.control.assign": [
+          "audit_lead",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_bulk_assign",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{audit_id}/eligible-assignees",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.control.assign"
+      ],
+      "roles_by_capability": {
+        "grid.control.assign": [
+          "audit_lead",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_eligible_assignees",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{audit_id}/finding-heatmap",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.view"
+      ],
+      "roles_by_capability": {
+        "grid.finding.view": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_finding_heatmap",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/audits/{audit_id}/package",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.report.view"
+      ],
+      "roles_by_capability": {
+        "grid.report.view": [
+          "audit_lead",
+          "auditor",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_audit_package",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/grid/api/controls",
       "methods": [
         "GET"
@@ -18483,22 +18572,17 @@
       "module": "modules.grid.routes",
       "gate": "capability",
       "capabilities": [
-        "module.grid.access"
+        "grid.report.view"
       ],
       "roles_by_capability": {
-        "module.grid.access": [
+        "grid.report.view": [
           "audit_lead",
           "auditor",
-          "compliance_manager",
-          "dpo",
           "external_auditor",
-          "grc_officer",
           "super_admin"
         ]
       },
-      "license_modules_required": [
-        "grid"
-      ],
+      "license_modules_required": [],
       "name": "api_evidence_audit_download_all",
       "maturity": "",
       "notes": ""
@@ -19344,6 +19428,30 @@
       },
       "license_modules_required": [],
       "name": "api_nc_history",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/grid/api/ncs/{ncid}/mention-candidates",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.grid.routes",
+      "gate": "capability",
+      "capabilities": [
+        "grid.finding.comment"
+      ],
+      "roles_by_capability": {
+        "grid.finding.comment": [
+          "audit_lead",
+          "auditor",
+          "compliance_manager",
+          "external_auditor",
+          "super_admin"
+        ]
+      },
+      "license_modules_required": [],
+      "name": "api_nc_mention_candidates",
       "maturity": "",
       "notes": ""
     },
