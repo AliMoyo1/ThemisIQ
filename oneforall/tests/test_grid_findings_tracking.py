@@ -13,6 +13,7 @@ Written out by hand from the plan (owner instruction 2026-12-03, "start workstre
 """
 from datetime import timedelta
 
+import pytest
 import database
 from core import rbac
 from core.timeutils import utcnow
@@ -176,6 +177,22 @@ def test_existing_findings_are_numbered_once_in_the_order_they_were_raised(w):
     database._backfill_grid_nc_refs(w.db)
     assert w.db.execute("SELECT ref_no FROM grid_non_conformances WHERE title='Raised before an upgrade'"
                         ).fetchone()[0] is None, "runs once per schema"
+
+
+def test_finding_reference_backfill_failure_stops_the_migration(w):
+    _ins(w.db, "grid_non_conformances", audit_id=w.other_audit, title="Needs a reference")
+    w.db.execute("DELETE FROM settings WHERE key=%s", (database._GRID_NC_REF_KEY,))
+    w.db.commit()
+
+    class FailingConnection:
+        def execute(self, statement, params=()):
+            if statement.startswith("UPDATE grid_non_conformances SET ref_no"):
+                raise RuntimeError("numbering failed")
+            return w.db.execute(statement, params)
+
+    with pytest.raises(RuntimeError, match="numbering failed"):
+        database._backfill_grid_nc_refs(FailingConnection())
+    assert w.db.execute("SELECT 1 FROM settings WHERE key=%s", (database._GRID_NC_REF_KEY,)).fetchone() is None
 
 
 # ── C1: when a control's status changed ─────────────────────────────────────

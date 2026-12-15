@@ -173,7 +173,9 @@ jobs:
             tests/test_postgres_init.py::test_rls_rejects_a_write_for_another_organization_on_real_postgres \
             tests/test_postgres_init.py::test_a_backup_code_cannot_be_spent_twice_on_real_postgres \
             tests/test_postgres_init.py::test_ai_policy_allowance_and_usage_run_inside_each_tenant_on_real_postgres \
-            tests/test_postgres_init.py::test_two_workers_cannot_reserve_the_same_ai_allowance_on_real_postgres
+            tests/test_postgres_init.py::test_two_workers_cannot_reserve_the_same_ai_allowance_on_real_postgres \
+            tests/test_postgres_init.py::test_findings_tracker_and_control_tracking_run_on_real_postgres \
+            tests/test_postgres_init.py::test_grid_mentions_and_audit_records_are_tenant_isolated_for_an_ordinary_role_on_real_postgres
 
       - name: Run isolated group oversight pilot
         working-directory: oneforall
@@ -267,6 +269,9 @@ jobs:
             tests/ui/test_sentinel_living_law_ui.py \
             tests/ui/test_evidence_actions_browser.py::test_ai_link_suggestion_stays_data_when_clicked \
             tests/ui/test_evidence_actions_browser.py::test_inspector_rule_stays_data_when_clicked \
+            tests/ui/test_grid_audit_phase1_ui.py \
+            tests/ui/test_grid_findings_tracking_ui.py \
+            tests/ui/test_analytics_charts.py::test_analytics_trends_theme_motion_controls_and_resize \
             -q
 
       - name: Upload failure artifacts (screenshots/traces, sanitized)

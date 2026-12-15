@@ -5725,6 +5725,7 @@ def test_plan_22_tables_keep_each_organization_to_its_own_rows_on_real_postgres(
         _release_role(conn)
         context.__exit__(None, None, None)
 
+
     # Each organization writes its own rows.
     context, conn = as_org(parent)
     try:
@@ -6139,3 +6140,49 @@ def test_reusing_an_earlier_audit_runs_as_an_ordinary_role_in_a_tenant_schema_on
     finally:
         _release_role(conn)
         context.__exit__(None, None, None)
+
+
+def test_grid_mentions_and_audit_records_are_tenant_isolated_for_an_ordinary_role_on_real_postgres(pg):
+    """Mention and audit rows stay in the current tenant schema for a non-bypass role."""
+    pg.init_db()
+    first = _make_org(pg, "phase1first")
+    second = _make_org(pg, "phase1second")
+    setup = pg.get_db_bypass_rls()
+    try:
+        setup.execute(
+            "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '" + _RLS_PROBE_ROLE + "') THEN "
+            "CREATE ROLE " + _RLS_PROBE_ROLE + " NOLOGIN NOSUPERUSER NOBYPASSRLS; END IF; END $$")
+        for schema in ("public", "tenant_phase1first", "tenant_phase1second"):
+            setup.execute(f"GRANT USAGE ON SCHEMA {schema} TO {_RLS_PROBE_ROLE}")
+            setup.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {_RLS_PROBE_ROLE}")
+            setup.execute(f"GRANT USAGE ON ALL SEQUENCES IN SCHEMA {schema} TO {_RLS_PROBE_ROLE}")
+        user_id = setup.execute("INSERT INTO public.users (username,email,full_name,password_hash,org_id,is_active) "
+                                "VALUES ('phase1_lead','phase1@example.invalid','Lead','x',%s,1) RETURNING id",
+                                (first,)).fetchone()["id"]
+        setup.commit()
+    finally:
+        setup.close()
+    with pg.tenant_context(first, "phase1first", is_super_admin=True):
+        db = pg.get_db()
+        try:
+            audit = db.execute("INSERT INTO grid_audits (name) VALUES ('Phase 1') RETURNING id").fetchone()["id"]
+            nc = db.execute("INSERT INTO grid_non_conformances (audit_id,title) VALUES (%s,'PG finding') "
+                            "RETURNING id", (audit,)).fetchone()["id"]
+            comment = db.execute("INSERT INTO grid_nc_comments (nc_id,user_id,content,created_at) "
+                                 "VALUES (%s,%s,'Review','2026-12-14') RETURNING id",
+                                 (nc, user_id)).fetchone()["id"]
+            db.execute("INSERT INTO grid_nc_mentions (comment_id,user_id) VALUES (%s,%s)", (comment, user_id))
+            db.commit()
+        finally:
+            db.close()
+    for org, slug, expected in ((first, "phase1first", 1), (second, "phase1second", 0)):
+        context = pg.tenant_context(org, slug, is_super_admin=False)
+        context.__enter__()
+        db = pg.get_db()
+        _become_restricted(db)
+        try:
+            assert db.execute("SELECT COUNT(*) FROM grid_audits").fetchone()[0] == expected
+            assert db.execute("SELECT COUNT(*) FROM grid_nc_mentions").fetchone()[0] == expected
+        finally:
+            _release_role(db)
+            context.__exit__(None, None, None)

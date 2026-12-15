@@ -7,6 +7,7 @@ reminders, comments, compliance scores, and activity logging.
 """
 import json
 import secrets
+from fastapi import HTTPException
 from datetime import datetime, timedelta
 from pathlib import Path
 from core.timeutils import utcnow, to_dt
@@ -1769,28 +1770,64 @@ def list_nc_events(ncid):
 def list_nc_comments(ncid):
     db = get_db()
     try:
-        return _dicts(db.execute(
+        comments = _dicts(db.execute(
             "SELECT c.id, c.content, c.created_at, u.full_name AS user_name FROM grid_nc_comments c "
             "LEFT JOIN users u ON u.id=c.user_id WHERE c.nc_id=%s ORDER BY c.id", (ncid,)).fetchall())
+        if comments:
+            mentioned = db.execute(
+                "SELECT m.comment_id, m.user_id FROM grid_nc_mentions m "
+                "JOIN grid_nc_comments c ON c.id=m.comment_id WHERE c.nc_id=%s", (ncid,)).fetchall()
+            by_comment = {}
+            for row in mentioned:
+                by_comment.setdefault(row["comment_id"], []).append(row["user_id"])
+            for comment in comments:
+                comment["mention_ids"] = by_comment.get(comment["id"], [])
+        return comments
     finally:
         db.close()
 
 
-def add_nc_comment(ncid, user_id, content):
+def add_nc_comment(ncid, user_id, content, *, mention_ids=(), actor=None):
     """A comment on a finding. Refused once the audit is locked: the signed record stays as it was signed."""
     content = (content or "").strip()
     if not content:
         raise FindingRefused("Write a comment first.")
     if len(content) > _COMMENT_MAX:
         raise FindingRefused(f"A comment holds up to {_COMMENT_MAX:,} characters.")
+    if mention_ids and actor is None:
+        raise ValueError("An actor is required for mentions")
     db = get_db()
     try:
-        _assert_not_locked(_nc_audit_id(db, ncid), db)
+        audit_id = _nc_audit_id(db, ncid)
+        _assert_not_locked(audit_id, db)
         cid = insert_returning_id(db, "INSERT INTO grid_nc_comments (nc_id, user_id, content, created_at) "
                                       "VALUES (%s,%s,%s,%s)", (ncid, user_id, content, _now_text()))
         _nc_event(db, ncid, user_id, "commented")
+        notified = []
+        if mention_ids:
+            from core.rbac import has_capability
+            from modules.grid.assignments import _covers, _person
+            from modules.grid.team import may_read
+
+            audit = db.execute("SELECT business_unit_id FROM grid_audits WHERE id=%s", (audit_id,)).fetchone()
+            for mention_id in mention_ids:
+                try:
+                    person = _person(db, actor, mention_id)
+                except HTTPException:
+                    continue  # revoked, deleted or from another organization: never notify
+                if (not _covers(db, person, audit["business_unit_id"])
+                        or not has_capability(person, "grid.finding.view")
+                        or not may_read(person, audit_id)):
+                    continue
+                db.execute("INSERT INTO grid_nc_mentions (comment_id, user_id) VALUES (%s,%s)",
+                           (cid, mention_id))
+                db.execute("INSERT INTO notifications (user_id, module, title, message, link) "
+                           "VALUES (%s,%s,%s,%s,%s)",
+                           (mention_id, "grid", "Mentioned in an audit finding",
+                            "Open the finding to read the comment.", f"/grid/findings?audit_id={audit_id}"))
+                notified.append(mention_id)
         db.commit()
-        return cid
+        return cid, notified
     except Exception:
         db.rollback()
         raise

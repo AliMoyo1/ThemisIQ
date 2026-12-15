@@ -4588,6 +4588,14 @@ CREATE TABLE IF NOT EXISTS grid_nc_comments (
     created_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_grid_nc_comments ON grid_nc_comments(nc_id, id);
+-- Mentions are person IDs, separate from comment prose. Notifications are sent
+-- only after checking current access to the finding.
+CREATE TABLE IF NOT EXISTS grid_nc_mentions (
+    comment_id       INTEGER NOT NULL REFERENCES grid_nc_comments(id) ON DELETE CASCADE,
+    user_id          INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (comment_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_grid_nc_mentions_user ON grid_nc_mentions(user_id, comment_id);
 
 -- ── GRID: Reusing an earlier audit (plan 25, CISO 02) ──────────────────
 -- An audit lead applies reviewed answers and current proof from an earlier audit to this one, as suggestions the
@@ -7728,27 +7736,27 @@ def _backfill_grid_nc_refs(conn) -> None:
     """Number each audit's existing findings F-001, F-002... in the order they were raised, and set the audit's
     counter past them. Runs ONCE per schema (a marker row in `settings`); later findings take their number when raised."""
     import logging
-    from core.best_effort import attempt
     if conn.execute("SELECT 1 FROM settings WHERE key = %s", (_GRID_NC_REF_KEY,)).fetchone():
         return
-    with attempt(conn, "numbering of existing GRID findings"):
-        rows = conn.execute(
-            "SELECT nc.id, nc.audit_id, nc.ref_no, COALESCE(a.nc_seq, 0) AS seq FROM grid_non_conformances nc "
-            "JOIN grid_audits a ON a.id = nc.audit_id ORDER BY nc.audit_id, nc.created_at, nc.id").fetchall()
-        top: dict = {}
-        for r in rows:
-            top[r["audit_id"]] = max(top.get(r["audit_id"], r["seq"]), r["seq"], r["ref_no"] or 0)
-        numbered = 0
-        for r in rows:
-            if r["ref_no"] is None:
-                top[r["audit_id"]] += 1
-                conn.execute("UPDATE grid_non_conformances SET ref_no = %s WHERE id = %s", (top[r["audit_id"]], r["id"]))
-                numbered += 1
-        for audit_id, seq in top.items():
-            conn.execute("UPDATE grid_audits SET nc_seq = %s WHERE id = %s", (seq, audit_id))
-        conn.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
-                     (_GRID_NC_REF_KEY, "done"))
-        logging.getLogger("oneforall.migrations").info("Numbered %s existing GRID finding(s).", numbered)
+    # Reference numbers are part of the audit record. A failed backfill must stop
+    # the migration, not leave some findings unnumbered behind a green startup.
+    rows = conn.execute(
+        "SELECT nc.id, nc.audit_id, nc.ref_no, COALESCE(a.nc_seq, 0) AS seq FROM grid_non_conformances nc "
+        "JOIN grid_audits a ON a.id = nc.audit_id ORDER BY nc.audit_id, nc.created_at, nc.id").fetchall()
+    top: dict = {}
+    for r in rows:
+        top[r["audit_id"]] = max(top.get(r["audit_id"], r["seq"]), r["seq"], r["ref_no"] or 0)
+    numbered = 0
+    for r in rows:
+        if r["ref_no"] is None:
+            top[r["audit_id"]] += 1
+            conn.execute("UPDATE grid_non_conformances SET ref_no = %s WHERE id = %s", (top[r["audit_id"]], r["id"]))
+            numbered += 1
+    for audit_id, seq in top.items():
+        conn.execute("UPDATE grid_audits SET nc_seq = %s WHERE id = %s", (seq, audit_id))
+    conn.execute("INSERT INTO settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
+                 (_GRID_NC_REF_KEY, "done"))
+    logging.getLogger("oneforall.migrations").info("Numbered %s existing GRID finding(s).", numbered)
 
 
 class RequiredTenantMigrationError(RuntimeError):

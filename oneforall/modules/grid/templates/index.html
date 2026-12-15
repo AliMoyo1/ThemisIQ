@@ -667,6 +667,6 @@
 
 {% block extra_scripts %}
 <script src="/static/js/thinking-trace.js"></script>
-<div id="gridPageConfig" hidden data-is-admin="{{ '1' if is_admin else '0' }}" data-sentinel="{{ '1' if 'sentinel' in (user_modules or []) else '0' }}"></div>
-<script src="/static/js/grid_index.js?v=3"></script>
+<div id="gridPageConfig" hidden data-is-admin="{{ '1' if is_admin else '0' }}" data-can-assign="{{ '1' if can_assign_grid else '0' }}" data-can-report="{{ '1' if can_view_grid_report else '0' }}" data-sentinel="{{ '1' if 'sentinel' in (user_modules or []) else '0' }}"></div>
+<script src="/static/js/grid_index.js?v=4"></script>
 {% endblock %}

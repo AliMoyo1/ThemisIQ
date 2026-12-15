@@ -12,6 +12,7 @@ import re
 import uuid
 import shutil
 import zipfile
+from starlette.background import BackgroundTask
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -74,6 +75,27 @@ def _vault_file_for_zip(user: dict, vault_id: int) -> Path | None:
     if candidate.is_relative_to(root) and candidate.is_file():
         return candidate
     return None
+
+
+def _vault_file_for_package(user: dict, vault_id: int) -> tuple[Path, str | None] | None:
+    """Resolve current Vault bytes and their recorded hash in one scoped read."""
+    from modules.evidence.scope import evidence_scope_sql, current_library_sql
+
+    scope, params = evidence_scope_sql(user)
+    db = get_db()
+    try:
+        row = db.execute(
+            f"SELECT e.file_path, e.file_hash FROM evidence_items e "
+            f"WHERE e.id=%s AND {current_library_sql()} AND {scope}",
+            [vault_id, *params],
+        ).fetchone()
+    finally:
+        db.close()
+    if not row or not row["file_path"]:
+        return None
+    root = Path(os.getenv("EVIDENCE_DIR", "data/evidence")).resolve()
+    path = (root / row["file_path"]).resolve()
+    return (path, row["file_hash"]) if path.is_relative_to(root) and path.is_file() else None
 
 
 def _legacy_grid_file(file_path: str) -> Path | None:
@@ -438,9 +460,12 @@ async def grid_index(request: Request):
         "/grid/chat": "chat",
     }
     active_section = section_map.get(path, "dashboard")
+    from core.rbac import has_capability
     return _templates.TemplateResponse(request, "index.html", {
         "user": request.state.user,
         "module": "grid",
+        "can_assign_grid": has_capability(request.state.user, "grid.control.assign"),
+        "can_view_grid_report": has_capability(request.state.user, "grid.report.view"),
         **shell_ctx(request, active_module="grid", active_section=active_section),
     })
 
@@ -773,6 +798,45 @@ async def api_controls_bulk_create(request: Request):
     ds.log_activity(_uid(request), "bulk_create_controls", "grid_controls", audit_id,
                     f"{len(ids)} controls")
     return JSONResponse({"ids": ids, "count": len(ids)}, status_code=201)
+
+
+@router.get("/api/audits/{audit_id}/eligible-assignees")
+@require_capability("grid.control.assign")
+async def api_audit_eligible_assignees(request: Request, audit_id: int):
+    from modules.grid.bulk_assignment import eligible_people
+
+    _audit_in_scope_or_404(request, audit_id)
+    return JSONResponse(eligible_people(request.state.user, audit_id))
+
+
+@router.post("/api/audits/{audit_id}/control-assignments")
+@require_capability("grid.control.assign")
+async def api_audit_bulk_assign(request: Request, audit_id: int):
+    from modules.grid.bulk_assignment import assign
+
+    _audit_in_scope_or_404(request, audit_id)
+    body = await _json_body(request)
+    if type(body.get("all_matching")) is not bool:
+        raise HTTPException(422, "Choose selected controls or all matching controls")
+    assignee_id = _parse_positive_id(body.get("assignee_id"), "assignee_id")
+    if body["all_matching"] and body.get("control_ids"):
+        raise HTTPException(422, "Choose one assignment mode")
+    filters = {}
+    for key in ("status", "risk_level"):
+        value = body.get(key)
+        if value is not None and (not isinstance(value, str) or len(value) > 50):
+            raise HTTPException(422, f"Invalid {key} filter")
+        filters[key] = value or None
+    if not body["all_matching"] and any(filters.values()):
+        raise HTTPException(422, "Filters apply only to all matching controls")
+    result = assign(request.state.user, audit_id, assignee_id=assignee_id,
+                    due_date=body.get("due_date"),
+                    control_ids=None if body["all_matching"] else body.get("control_ids"),
+                    **filters)
+    if result["changed"]:
+        ds.log_activity(_uid(request), "bulk_assign_controls", "grid_audits", audit_id,
+                        f"matched={result['matched']} changed={result['changed']}")
+    return JSONResponse(result)
 
 
 @router.put("/api/controls/{cid}")
@@ -1150,60 +1214,98 @@ async def api_evidence_completeness(request: Request, audit_id: int):
 
 
 @router.get("/api/evidence/audit/{audit_id}/download-all")
-@require_capability("module.grid.access")
+@require_capability("grid.report.view")
 async def api_evidence_audit_download_all(request: Request, audit_id: int):
-    """Download all evidence files for an entire audit as a ZIP."""
+    """Compatibility URL; now returns the complete, verified audit package."""
+    return await api_audit_package(request, audit_id)
+
+
+@router.get("/api/audits/{audit_id}/package")
+@require_capability("grid.report.view")
+async def api_audit_package(request: Request, audit_id: int):
+    """Export the authorized audit slice as a complete, verified review copy."""
+    from modules.grid.audit_package import PackageUnavailable, build_package
+    from core.report_kit.identity import download_headers, safe_filename
+
     _audit_in_scope_or_404(request, audit_id)
+    if not _report_readable(request, audit_id):
+        raise HTTPException(404, "Audit package not available")
     audit = ds.get_audit(audit_id)
     if not audit:
         raise HTTPException(404, "Audit not found")
+    filters = {key: request.query_params.get(key, "").strip() for key in
+               ("control_status", "risk_level", "finding_status")}
+    if any(len(value) > 50 for value in filters.values()):
+        raise HTTPException(422, "Audit package filter is too long")
+    controls = ds.list_controls(audit_id=audit_id, status=filters["control_status"] or None,
+                                risk_level=filters["risk_level"] or None,
+                                bu_scope=bu_scope_ids(request.state.user))
+    controls = _only_visible(request, controls)
+    selected = {int(c["id"]) for c in controls}
+    files = [f for f in ds.get_all_evidence(audit_id=audit_id, user=request.state.user)
+             if int(f["control_id"]) in selected]
+    findings = [f for f in _only_visible(request, ds.list_ncs(
+        audit_id=audit_id, status=filters["finding_status"] or None,
+        bu_scope=bu_scope_ids(request.state.user)))
+        if not f.get("control_id") or int(f["control_id"]) in selected]
+    if filters["control_status"] or filters["risk_level"]:
+        findings = [f for f in findings if f.get("control_id") and int(f["control_id"]) in selected]
+    db = get_db()
+    try:
+        checklist = [dict(r) for r in db.execute(
+            "SELECT ei.id, ei.control_id, ei.name, ei.required FROM grid_evidence_items ei "
+            "JOIN grid_controls c ON c.id=ei.control_id WHERE c.audit_id=%s ORDER BY ei.control_id, ei.id",
+            (audit_id,),
+        ).fetchall() if int(r["control_id"]) in selected]
+    finally:
+        db.close()
 
-    all_files = ds.get_all_evidence(audit_id=audit_id)
-    if not all_files:
-        raise HTTPException(404, "No evidence files for this audit")
+    def resolve_file(file):
+        vault_id = _vault_reference(file)
+        if vault_id is not None:
+            return _vault_file_for_package(request.state.user, vault_id)
+        path = _legacy_grid_file(file.get("file_path") or "")
+        return (path, None) if path else None
 
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        seen_names: dict[str, int] = {}
-        unavailable_vault = 0
-        for f in all_files:
-            vault_id = _vault_reference(f)
-            if vault_id is not None:
-                fp = _vault_file_for_zip(request.state.user, vault_id)
-                if fp is None:
-                    unavailable_vault += 1
-                    continue
-            else:
-                fp = _legacy_grid_file(f.get("file_path") or "")
-            if fp is None:
-                continue
-            # Organise into folders by control ref
-            ctrl_ref = _zip_leaf(f.get("ctrl_ref") or f.get("control_name") or "unknown")
-            orig = _zip_leaf(f.get("original_name") or f.get("filename") or "file")
-            arc_name = f"{ctrl_ref}/{orig}"
-            if arc_name in seen_names:
-                seen_names[arc_name] += 1
-                base, ext = os.path.splitext(arc_name)
-                arc_name = f"{base}_{seen_names[arc_name]}{ext}"
-            else:
-                seen_names[arc_name] = 0
-            zf.write(fp, arc_name)
-        if unavailable_vault:
-            zf.writestr("Vault_Items_Unavailable.txt",
-                        f"{unavailable_vault} Vault item(s) were omitted because the file or access "
-                        "was unavailable. Review the items in the Vault.")
-    buf.seek(0)
-
-    from core.report_kit import identity
-    from core.report_kit.identity import download_headers
-    audit_name = audit.get("name") or f"audit_{audit_id}"
-    zip_name = identity.safe_filename(f"evidence_{audit_name}", "zip")      # an audit name may hold a quote or a non Latin letter
-
-    return StreamingResponse(
-        buf,
+    try:
+        package = build_package(audit, controls, findings, files, checklist,
+                                actor_id=_uid(request), filters=filters, resolve_file=resolve_file)
+    except PackageUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    try:
+        ds.log_activity(_uid(request), "download_audit_package", "grid_audits", audit_id,
+                        f"controls={len(controls)} files={len(files)} findings={len(findings)}")
+    except Exception:
+        package.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        str(package),
         media_type="application/zip",
-        headers=download_headers(zip_name),
+        headers=download_headers(safe_filename(f"audit_{audit_id}_package", "zip")),
+        background=BackgroundTask(package.unlink, missing_ok=True),
     )
+
+
+@router.get("/api/audits/{audit_id}/finding-heatmap")
+@require_capability("grid.finding.view")
+async def api_audit_finding_heatmap(request: Request, audit_id: int):
+    """Count only records from the same scoped lists used by GRID drilldowns."""
+    _audit_in_scope_or_404(request, audit_id)
+    controls = _only_visible(request, ds.list_controls(
+        audit_id=audit_id, bu_scope=bu_scope_ids(request.state.user)))
+    findings = _only_visible(request, ds.list_ncs(
+        audit_id=audit_id, bu_scope=bu_scope_ids(request.state.user)))
+    severities = ("minor", "major", "critical")
+    stages = ("Open", "RCA", "CAP Submitted", "Approved", "Implementation", "Verification", "Closed")
+    cells = [{"severity": severity, "stage": stage,
+              "count": sum(1 for row in findings if row.get("severity") == severity
+                           and (row.get("cap_status") or "Open") == stage)}
+             for severity in severities for stage in stages]
+    other = sum(1 for row in findings if row.get("severity") not in severities
+                or (row.get("cap_status") or "Open") not in stages)
+    return JSONResponse({"audit_id": audit_id, "controls": len(controls),
+                         "finding_total": len(findings), "cells": cells, "unclassified": other,
+                         "coverage": "complete", "empty_label": "No findings recorded"})
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1268,23 +1370,16 @@ async def api_comments_add(request: Request, cid: int):
 @router.get("/api/users")
 @require_capability("module.grid.access")
 async def api_users_list(request: Request):
-    user = request.state.user
-    org_id = user.get("org_id")
-    db = get_db()
-    try:
-        if org_id:
-            rows = db.execute(
-                "SELECT id, username, full_name, email FROM users "
-                "WHERE is_active=1 AND org_id=%s ORDER BY full_name", (org_id,)
-            ).fetchall()
-        else:
-            rows = db.execute(
-                "SELECT id, username, full_name, email FROM users "
-                "WHERE is_active=1 ORDER BY full_name"
-            ).fetchall()
-        return JSONResponse([dict(r) for r in rows])
-    finally:
-        db.close()
+    """Audit-scoped people picker; no email or organization directory exposure."""
+    from core.rbac import has_capability
+    from modules.grid.bulk_assignment import eligible_people
+
+    if not (has_capability(request.state.user, "grid.control.assign")
+            or has_capability(request.state.user, "grid.finding.raise")):
+        raise HTTPException(403, "Audit editing access required")
+    audit_id = _parse_audit_id(request.query_params.get("audit_id"))
+    _audit_in_scope_or_404(request, audit_id)
+    return JSONResponse(eligible_people(request.state.user, audit_id))
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1637,6 +1732,16 @@ async def api_nc_comments(request: Request, ncid: int):
     return JSONResponse(ds.list_nc_comments(ncid))
 
 
+@router.get("/api/ncs/{ncid}/mention-candidates")
+@require_capability("grid.finding.comment")
+async def api_nc_mention_candidates(request: Request, ncid: int):
+    from modules.grid.bulk_assignment import mention_people
+
+    nc = _nc_in_scope_or_404(request, ncid)
+    return JSONResponse([p for p in mention_people(request.state.user, nc["audit_id"])
+                         if p["id"] != _uid(request)])
+
+
 @router.post("/api/ncs/{ncid}/comments")
 @require_capability("grid.finding.comment")
 async def api_nc_comment_add(request: Request, ncid: int):
@@ -1647,12 +1752,19 @@ async def api_nc_comment_add(request: Request, ncid: int):
     content = body.get("content")
     if not isinstance(content, str):
         raise HTTPException(422, "Write a comment first.")
+    mention_ids = body.get("mention_ids", [])
+    if (not isinstance(mention_ids, list) or len(mention_ids) > 10
+            or any(type(value) is not int or value <= 0 for value in mention_ids)
+            or len(set(mention_ids)) != len(mention_ids)):
+        raise HTTPException(422, "Choose up to 10 distinct people to mention")
     try:
-        cmid = _check_locked(ds.add_nc_comment, ncid, _uid(request), content)
+        cmid, notified = _check_locked(ds.add_nc_comment, ncid, _uid(request), content,
+                                       mention_ids=mention_ids, actor=request.state.user)
     except ds.FindingRefused as exc:
         raise HTTPException(422, str(exc)) from exc
     ds.log_activity(_uid(request), "add_nc_comment", "grid_nc_comments", cmid, f"finding {ncid}")
-    return JSONResponse({"id": cmid}, status_code=201)
+    return JSONResponse({"id": cmid, "notified_count": len(notified),
+                         "skipped_count": len(mention_ids) - len(notified)}, status_code=201)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

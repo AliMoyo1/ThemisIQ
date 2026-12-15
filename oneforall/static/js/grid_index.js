@@ -51,7 +51,7 @@
     'showVersionHistory submitChecklistImport submitChecklistItem submitMgmtResponse '+
     'submitPolicyRequest submitRejectEvidence submitSignoff toggleAiClItem toggleAuditProgram '+
     'toggleEvSelect toggleEvSelectAll toggleImsAudit triggerReplace unlinkNCEvidence '+
-    'unlockAudit updateControlField uploadEvidence'
+    'unlockAudit updateControlField uploadEvidence showBulkControlAssignment submitBulkControlAssignment'
   ).trim().split(/\s+/));
   function gridParseActionArgs(raw,element,event){
     if(!raw.trim())return [];
@@ -130,6 +130,8 @@
 
   /* ── Role flags (server-rendered) ── */
   var GRID_IS_ADMIN = (document.getElementById('gridPageConfig').dataset.isAdmin==='1');
+  var GRID_CAN_ASSIGN = (document.getElementById('gridPageConfig').dataset.canAssign==='1');
+  var GRID_CAN_REPORT = (document.getElementById('gridPageConfig').dataset.canReport==='1');
 
   /* ═══════════════════════════════════════════════════════════════════════
      HELPERS
@@ -680,6 +682,8 @@
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 014-4h14"/></svg> Follow-up</button>'+
       ' <button class="btn btn-secondary" data-grid-click="showCrossCycleView('+id+')" title="Cross-cycle NC comparison">'+
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 012 2v7"/><path d="M11 18H8a2 2 0 01-2-2V9"/></svg> Compare Cycles</button>'+
+      (GRID_CAN_REPORT?' <a class="btn btn-secondary" href="/grid/api/audits/'+Number(id)+'/package" title="Download the complete authorized audit review package">Audit package</a>':'')+
+      (GRID_CAN_ASSIGN && controls.length?' <button class="btn btn-secondary" data-grid-click="showBulkControlAssignment('+Number(id)+')">Assign controls</button>':'')+
       (Number(audit.framework_id)>0?' <a class="btn btn-secondary" href="/aria/frameworks?register_from_grid_audit='+Number(id)+'" title="Find this audit framework in the document and evidence register">Framework register</a>':'')+
       (GRID_IS_ADMIN?' <button class="btn btn-danger js-grid-delete-audit" data-audit-id="'+Number(id)+'" data-audit-name="'+esc(audit.name)+'" data-from-detail="true" title="Delete this audit">'+
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg> Delete Audit</button>':'')+
@@ -703,6 +707,8 @@
       /* ── Where the controls stand (audit workflow plan, C2 to C5) ── */
       (controls.length?'<div class="card" data-s="s49f14f8"><div class="card-header"><div class="card-title">Where the controls stand</div></div>'+
         '<div id="auditTracking" class="grid-track"><div class="grid-team-muted">Loading...</div></div></div>':'')+
+      '<div class="card"><div class="card-header"><div class="card-title">Finding heatmap</div></div>'+
+        '<div id="auditFindingHeatmap" aria-live="polite">Loading recorded findings...</div></div>'+
 
       /* ── Audit Program panel (collapsible) ── */
       '<div class="card" data-s="s49f14f8">'+
@@ -801,7 +807,72 @@
     loadSignoffs(id, audit.is_locked);
     loadAuditTeam(id, audit.is_locked);
     if(controls.length)loadAuditTracking(id);
+    loadAuditFindingHeatmap(id);
   }
+
+  async function loadAuditFindingHeatmap(aid){
+    const panel=document.getElementById('auditFindingHeatmap');if(!panel)return;
+    const data=await api('/grid/api/audits/'+aid+'/finding-heatmap');
+    if(!data||data.coverage!=='complete'){
+      panel.textContent='Finding coverage could not be verified. Try again later.';return;
+    }
+    const stages=['Open','RCA','CAP Submitted','Approved','Implementation','Verification','Closed'];
+    const severity=['minor','major','critical'];
+    let html='<p>Recorded findings: '+Number(data.finding_total)+' across '+Number(data.controls)+
+      ' controls. Counts reflect this audit only; an empty cell means no finding was recorded.</p>'+
+      '<div class="table-scroll"><table class="data-table"><caption>Findings by severity and stage</caption><thead><tr><th>Severity</th>'+stages.map(s=>'<th>'+esc(s)+'</th>').join('')+'</tr></thead><tbody>';
+    severity.forEach(s=>{
+      html+='<tr><th scope="row">'+esc(s)+'</th>';
+      stages.forEach(stage=>{
+        const cell=data.cells.find(c=>c.severity===s&&c.stage===stage);
+        const count=Number(cell?.count||0);
+        const href='/grid/findings?audit_id='+Number(aid)+'&severity='+encodeURIComponent(s)+'&cap_status='+encodeURIComponent(stage);
+        html+='<td><a href="'+href+'" aria-label="'+count+' '+esc(s)+' findings at '+esc(stage)+' stage">'+count+'</a></td>';
+      });
+      html+='</tr>';
+    });
+    html+='</tbody></table></div>';
+    if(data.unclassified)html+='<p>'+Number(data.unclassified)+' finding(s) have an unclassified severity or stage; review the full findings list.</p>';
+    if(!data.finding_total)html+='<p>No findings recorded. This does not assert that the audit has no risk.</p>';
+    panel.innerHTML=html;
+  }
+
+  window.showBulkControlAssignment=async function(auditId){
+    const [audit,people]=await Promise.all([
+      api('/grid/api/audits/'+auditId),
+      api('/grid/api/audits/'+auditId+'/eligible-assignees')
+    ]);
+    if(!audit||!Array.isArray(people)){if(typeof showToast==='function')showToast('Could not load eligible people','error');return;}
+    const controls=audit.controls||[];
+    showModal('<div class="modal-header"><h2>Assign audit controls</h2><button type="button" class="modal-close" data-grid-click="closeModal()" aria-label="Close">&times;</button></div>'+
+      '<p>Assignments are limited to 500 controls at a time. Only people who can answer work in this audit unit are listed.</p>'+
+      '<label for="bulkAssignee">Assignee</label><select id="bulkAssignee">'+
+        '<option value="">Choose a person</option>'+people.map(p=>'<option value="'+Number(p.id)+'">'+esc(p.full_name)+'</option>').join('')+'</select>'+
+      '<label for="bulkDue">Due date (optional)</label><input id="bulkDue" type="date">'+
+      '<fieldset><legend>Controls to assign</legend><label><input type="radio" name="bulkMode" value="selected" checked> Selected controls</label> '+
+      '<label><input type="radio" name="bulkMode" value="all"> All matching filters</label></fieldset>'+
+      '<label for="bulkSelected">Select controls (Ctrl or Cmd to choose several)</label>'+
+      '<select id="bulkSelected" multiple size="8">'+controls.map(c=>'<option value="'+Number(c.id)+'">'+esc(c.control_id||'')+' · '+esc(c.name||'')+'</option>').join('')+'</select>'+
+      '<label for="bulkStatus">Status filter (all matching)</label><select id="bulkStatus"><option value="">Any status</option>'+[
+        'Not Started','In Progress','Complete'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+'</select>'+
+      '<label for="bulkRisk">Risk filter (all matching)</label><select id="bulkRisk"><option value="">Any risk</option>'+[
+        'Low','Medium','High','Critical'].map(s=>'<option value="'+s+'">'+s+'</option>').join('')+'</select>'+
+      '<div class="modal-footer"><button type="button" class="btn btn-secondary" data-grid-click="closeModal()">Cancel</button>'+
+      '<button type="button" class="btn btn-primary" data-grid-click="submitBulkControlAssignment('+Number(auditId)+')">Assign controls</button></div>');
+  };
+
+  window.submitBulkControlAssignment=async function(auditId){
+    const person=Number(document.getElementById('bulkAssignee')?.value||0);
+    const all=document.querySelector('input[name="bulkMode"]:checked')?.value==='all';
+    const selected=Array.from(document.getElementById('bulkSelected')?.selectedOptions||[],o=>Number(o.value));
+    if(!person||(!all&&!selected.length)){if(typeof showToast==='function')showToast('Choose a person and controls','error');return;}
+    const body={assignee_id:person,due_date:document.getElementById('bulkDue').value||null,all_matching:all,
+      control_ids:all?[]:selected,status:all?document.getElementById('bulkStatus').value:null,
+      risk_level:all?document.getElementById('bulkRisk').value:null};
+    const result=await api('/grid/api/audits/'+auditId+'/control-assignments','POST',body);
+    if(!result){if(typeof showToast==='function')showToast('Assignment failed; check access, audit lock and filters','error');return;}
+    closeModal();if(typeof showToast==='function')showToast(result.changed+' control(s) updated','success');loadAuditDetail(auditId);
+  };
 
   /* ── Control tracking (audit workflow plan, C2 to C5) ── */
   var CONTROL_VIEWS={
@@ -1481,11 +1552,18 @@
     }
     var audF=document.getElementById('ncAuditFilter');
     var capF=document.getElementById('ncCapFilter');
+    var urlFilters=new URLSearchParams(location.search);
+    var requestedAudit=urlFilters.get('audit_id');
+    if(audF&&requestedAudit&&Array.from(audF.options).some(o=>o.value===requestedAudit))audF.value=requestedAudit;
+    var requestedCap=urlFilters.get('cap_status');
+    if(capF&&requestedCap&&Array.from(capF.options).some(o=>o.value===requestedCap))capF.value=requestedCap;
     var url='/grid/api/ncs'+(audF&&audF.value?'?audit_id='+encodeURIComponent(audF.value):'');
     const all=await api(url)||[];
     var view=_ncView();
     _renderNcTiles(all,view);
-    var ncs=all.filter(function(n){return (!capF||!capF.value||n.cap_status===capF.value)&&_ncMatches(n,view);});
+    var requestedSeverity=urlFilters.get('severity');
+    var ncs=all.filter(function(n){return (!capF||!capF.value||n.cap_status===capF.value)&&
+      (!requestedSeverity||n.severity===requestedSeverity)&&_ncMatches(n,view);});
     if(!ncs.length){el.innerHTML='<div data-s="s4b7d3af">No findings match the current filters</div>';return;}
     el.innerHTML='<table class="data-table"><thead><tr><th>Ref</th><th>Title</th><th>Severity</th><th>CAP Status</th><th>Mgmt</th><th>Audit</th><th>Assigned</th><th>Due</th></tr></thead><tbody>'+
       ncs.map(function(n){return '<tr data-s="s3b6a3a6" data-grid-click="openNCDetail('+n.id+')">'+
@@ -1592,7 +1670,7 @@
     closeNCDetail();
     var nc=await api('/grid/api/ncs/'+ncid);
     if(!nc){if(typeof showToast==='function')showToast('Finding not found','error');return;}
-    var users=await _getUsers();
+    var users=await _getUsers(nc.audit_id);
     var capIdx=_capStages.indexOf(nc.cap_status||'Open');
     if(capIdx<0)capIdx=0;
     var isClosed=nc.cap_status==='Closed';
@@ -1805,6 +1883,9 @@
           '<div class="grid-nc-comment-form">'+
             '<label for="ncCommentText" class="nc-section-title">Add a comment</label>'+
             '<textarea id="ncCommentText" rows="3" maxlength="4000" placeholder="Ask a question or note something about this finding"></textarea>'+
+            '<label for="ncMentionPeople">Notify people (optional; Ctrl or Cmd to choose several)</label>'+
+            '<select id="ncMentionPeople" multiple size="4" aria-describedby="ncMentionHelp"></select>'+
+            '<p id="ncMentionHelp">People are selected by account, separately from comment text. Only people with access receive an in-app notice.</p>'+
             '<div><button type="button" class="btn btn-primary" data-grid-click="addNCComment('+ncid+')">Post comment</button></div>'+
           '</div>'+
         '</div>'+
@@ -1880,7 +1961,7 @@
       if(tab)tab.setAttribute('aria-selected',String(t===name));
       if(pane)pane.hidden=t!==name;
     });
-    if(name==='comments')_loadNCComments(ncid);
+    if(name==='comments'){_loadNCComments(ncid);_loadNcMentionPeople(ncid);}
     if(name==='history')_loadNCHistory(ncid);
     if(name==='evidence')_loadNCLinkedEvidence(ncid);
   };
@@ -1923,12 +2004,25 @@
         '<div class="comment-text">'+esc(c.content)+'</div></div></div>';
     }).join('');
   }
+  async function _loadNcMentionPeople(ncid){
+    const select=document.getElementById('ncMentionPeople');if(!select)return;
+    const people=await api('/grid/api/ncs/'+ncid+'/mention-candidates');
+    if(!Array.isArray(people)){select.replaceChildren();return;}
+    select.replaceChildren(...people.map(person=>{
+      const option=document.createElement('option');option.value=String(person.id);
+      option.textContent=person.full_name;return option;
+    }));
+  }
   window.addNCComment=async function(ncid){
     var box=document.getElementById('ncCommentText');
     var text=box?box.value.trim():'';
     if(!text){if(typeof showToast==='function')showToast('Write a comment first','error');return;}
-    var res=await api('/grid/api/ncs/'+ncid+'/comments',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:text})});
-    if(res&&res.id){box.value='';_loadNCComments(ncid);if(typeof showToast==='function')showToast('Comment posted','success');}
+    const mentionIds=Array.from(document.getElementById('ncMentionPeople')?.selectedOptions||[],o=>Number(o.value));
+    var res=await api('/grid/api/ncs/'+ncid+'/comments','POST',{content:text,mention_ids:mentionIds});
+    if(res&&res.id){
+      box.value='';document.getElementById('ncMentionPeople').selectedIndex=-1;_loadNCComments(ncid);
+      if(typeof showToast==='function')showToast(res.skipped_count?'Comment posted; '+res.skipped_count+' notice(s) withheld after access check':'Comment posted','success');
+    }
     else if(typeof showToast==='function')showToast('Comment not posted. A locked audit takes no new comments.','error');
   };
 
@@ -2637,12 +2731,8 @@
      CONTROL DETAIL PANEL
      ═══════════════════════════════════════════════════════════════════════ */
   let _ctrlPanelAuditId=null;
-  let _cachedUsers=null;
-
-  async function _getUsers(){
-    if(_cachedUsers)return _cachedUsers;
-    _cachedUsers=await api('/grid/api/users')||[];
-    return _cachedUsers;
+  async function _getUsers(auditId){
+    return await api('/grid/api/users?audit_id='+encodeURIComponent(auditId))||[];
   }
 
   window.openControlDetail=async function(cid,auditId){
@@ -2653,7 +2743,7 @@
     const ctrl=await api('/grid/api/controls/'+cid);
     if(!ctrl){if(typeof showToast==='function')showToast('Control not found','error');return;}
     if(window.ThemisSelectRecord)window.ThemisSelectRecord('/grid/controls?open=control:'+cid);
-    const users=await _getUsers();
+    const users=await _getUsers(ctrl.audit_id);
 
     const overlay=document.createElement('div');
     overlay.className='ctrl-detail-overlay';

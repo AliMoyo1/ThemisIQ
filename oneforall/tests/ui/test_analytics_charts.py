@@ -64,6 +64,9 @@ def test_analytics_trends_theme_motion_controls_and_resize(login_as, live_app, r
     page.wait_for_function(
         "() => document.querySelector('#chartCompliance .an-chart-point')?.getAttribute('aria-label')?.includes('10%')"
     )
+    page.locator("#trendDays").select_option("365")
+    page.wait_for_function("() => document.querySelector('#trendCoverage')?.textContent?.includes('3 recorded day(s)')")
+    assert "Missing days are unmeasured" in page.locator("#trendCoverage").inner_text()
 
     with page.expect_download() as download:
         page.get_by_role("button", name="Export", exact=True).click()
