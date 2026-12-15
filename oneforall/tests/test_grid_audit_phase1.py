@@ -164,9 +164,11 @@ def test_mention_ids_are_separate_and_rechecked_before_notice(w):
 def test_finding_heatmap_scoped_counts_and_no_false_zero(w):
     _ins(w.db, "grid_non_conformances", audit_id=w.audit, control_id=w.control,
          title="Major", severity="major", cap_status="Open")
+    _ins(w.db, "grid_non_conformances", audit_id=w.audit, control_id=w.control,
+         title="Legacy without stage", severity="major", cap_status=None)
     heat = w.call("get", f"/grid/api/audits/{w.audit}/finding-heatmap", "external")
     assert heat.status_code == 200, heat.text
     body = heat.json()
-    assert body["finding_total"] == 1 and body["controls"] == 2
+    assert body["finding_total"] == 2 and body["controls"] == 2 and body["unclassified"] == 1
     assert next(c["count"] for c in body["cells"] if c["severity"] == "major" and c["stage"] == "Open") == 1
     assert w.call("get", f"/grid/api/audits/{w.other_audit}/finding-heatmap", "external").status_code == 404

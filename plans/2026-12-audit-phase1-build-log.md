@@ -21,4 +21,6 @@ First PR #63 CI head `e088737b`: PostgreSQL ordinary-role/security, browser smok
 
 On head `39734b70`, PostgreSQL, browser smoke, secret scan, JS and dependency checks passed; full backend was still running at this log update. A legacy export-safety test assumed an audit ZIP would include a nonexistent file. The new contract returns HTTP 409 for that case. Updated the test to use an actual scoped file and assert the stricter report permission and ASCII filename behavior; the targeted test passed locally. The GRID audit team/finding/Phase 1 browser selection also passed locally. A new exact-head CI run remains required after this test change.
 
+A4 review: the heatmap briefly counted a historical finding with a NULL stage in the Open cell while the linked finding filter uses exact `cap_status='Open'`. It now reports that record as unclassified, so the linked set and number agree. A regression test with a NULL stage passed locally. This correction also requires exact-head CI.
+
 Do not mark a phase complete from local focused checks. Browser, PostgreSQL, full backend and exact-head CI evidence belong in this ledger when run.

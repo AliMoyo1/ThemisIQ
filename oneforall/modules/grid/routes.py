@@ -1299,10 +1299,10 @@ async def api_audit_finding_heatmap(request: Request, audit_id: int):
     stages = ("Open", "RCA", "CAP Submitted", "Approved", "Implementation", "Verification", "Closed")
     cells = [{"severity": severity, "stage": stage,
               "count": sum(1 for row in findings if row.get("severity") == severity
-                           and (row.get("cap_status") or "Open") == stage)}
+                           and row.get("cap_status") == stage)}
              for severity in severities for stage in stages]
     other = sum(1 for row in findings if row.get("severity") not in severities
-                or (row.get("cap_status") or "Open") not in stages)
+                or row.get("cap_status") not in stages)
     return JSONResponse({"audit_id": audit_id, "controls": len(controls),
                          "finding_total": len(findings), "cells": cells, "unclassified": other,
                          "coverage": "complete", "empty_label": "No findings recorded"})
