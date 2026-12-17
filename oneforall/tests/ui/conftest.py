@@ -204,7 +204,13 @@ def synthetic_tenant(live_app):
 def browser():
     sync_api = pytest.importorskip("playwright.sync_api")
     with sync_api.sync_playwright() as p:
-        b = p.chromium.launch(headless=True)
+        try:
+            b = p.chromium.launch(headless=True)
+        except sync_api.Error as exc:
+            if "Executable doesn't exist" not in str(exc):
+                raise
+            # Local Windows checkouts may use installed Chrome; CI installs Chromium.
+            b = p.chromium.launch(headless=True, channel="chrome")
         yield b
         b.close()
 

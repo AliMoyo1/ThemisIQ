@@ -431,6 +431,61 @@ Two backend failures from the first full run are also fixed:
 - `test_entity_scope` needed the Compliance Manager on its hand-written finding list (D4);
 - one AI governance test used a fixed due date of 2026-12-01, which became a past date on 2026-12-02.
 
+## 15. Build log, workstreams B and C (branch `claude/audit-findings-control-tracking`, from origin/master 3dd8dd7b)
+
+Owner instruction 2026-12-03: "start workstream B and C" (chat confirmation, not sign-off). Scope is slice 2 of
+section 9 plus B4 (D6 was adopted on 2026-12-01). CSV export goes with workstream E, bulk actions with D.
+
+Research (CLAUDE.md): nothing here is new to this codebase. Finding history follows `grid_assignment_events`, finding
+comments follow `grid_control_comments`, and time in status is one column. CISO Assistant and Eramba were read for
+workstream A (section 14); no dependency is added.
+
+### 15.1 What is built
+
+| Part | What | Where |
+| --- | --- | --- |
+| B1 | `grid_nc_events`: one row per change, written in the same transaction as the change; History tab | `database.py`, `modules/grid/data_service.py`, `static/js/grid_index.js` |
+| B2 | `grid_nc_comments`; Comments tab; external auditors may comment (read-only exception) | same, plus `core/rbac.py` |
+| B3 | Six tiles on the findings page; each sets a URL parameter (`?view=past_due` and so on) | `static/js/grid_index.js`, `modules/grid/templates/index.html` |
+| B4 | A rejected file the uploader has not replaced shows as "Re-submit evidence" in their My Work; the control drawer offers "Raise a finding from this rejection" | `modules/launcher/my_work_service.py`, `static/js/grid_index.js` |
+| B6 | Per-audit reference `F-001`: a counter on the audit, never re-used; back-filled once per schema | `database.py`, `modules/grid/data_service.py` |
+| C1 | `grid_controls.status_changed_at`, set on every status change including the automatic one after a review | `modules/grid/data_service.py` |
+| C2 to C5 | `/grid/api/audits/{id}/tracking`: tiles, ageing buckets, waiting on, ten longest waiting, file review counts; tiles filter the control list through `?controls=` | `modules/grid/tracking.py`, `static/js/grid_index.js` |
+
+### 15.2 Decisions taken while building (chat confirmation, not sign-off)
+
+Each one says what was chosen, why, what it costs and how to change it.
+
+| Decision | Why | Cost | How to change it |
+| --- | --- | --- | --- |
+| Comments on a finding are refused once the audit is locked (423) | A locked audit is the signed record; the review asked for locked means unchanged | An outside auditor cannot ask a question on a signed audit; they use the auditor room | the lock check in `add_nc_comment` |
+| Who may comment: anyone who may read the finding (`grid.finding.comment`, the same roles as `grid.finding.view`) | The Compliance Manager decides plans and needs to discuss them; the external auditor reviews them | Compliance Managers gain one GRID write | `grid.finding.comment` in `core/rbac.py` |
+| History stores which field changed, never the old text | Old text can hold personal data the editor meant to remove | You cannot see what a description said before | `_nc_event` callers |
+| Waiting on: a file or an answer awaiting review counts first, then no assignee, then the assignee | Whoever must act next is the one who holds it; an unassigned control with a file awaiting review is held by the reviewer | none known | `waiting_on` in `modules/grid/tracking.py` |
+| Controls changed before this release show "at least N days" (their creation date) | The real date of their last change was never recorded | Old ageing reads high | none needed; it corrects itself on the next change |
+| Comments are capped at 4,000 characters | A comment is a note, not a document | Long notes must be split | `_COMMENT_MAX` |
+
+### 15.3 Found while building, fixed in this branch
+
+- **Evidence could be linked to or unlinked from a finding of a locked audit.** Both now refuse with 423, like every
+  other change to a locked audit.
+- **Clearing a finding's assignee sent an empty string into an integer column** (refused by PostgreSQL). An empty choice
+  now means unassigned.
+- **A workstream A browser test** looked for any "Reject" button on the audit page; the new "Rejected" count matched
+  it. The test now looks inside the control drawer.
+
+### 15.4 Verification (2026-12-03)
+
+| Check | Result |
+| --- | --- |
+| New backend tests `tests/test_grid_findings_tracking.py` | 10 passed |
+| Existing GRID, My Work, role, read-only, entity scope and readiness tests (35 files) | 265 passed |
+| All GRID browser tests, strict CSP, with axe on the new parts (`tests/ui/*grid*`) | 44 passed (4 new) |
+| Real PostgreSQL 18 lane `tests/test_postgres_init.py` (own container, removed after) | 105 passed, including the new lane test |
+| `scripts/capability_inventory.py --check`, `node --check` | clean |
+
+Not run locally: the full backend suite and the full browser suite (CI runs the backend suite on the pull request).
+
 ## 13. Change log
 
 | Date (CAT) | Change |
@@ -438,3 +493,4 @@ Two backend failures from the first full run are also fixed:
 | 2026-11-30 | Plan drafted from the GRACE screenshots and a code check at ea63b579. Nothing built. |
 | 2026-12-01 | Owner adopted all recommendations. Workstream A built on `claude/audit-auditor-roles` (section 14). |
 | 2026-12-02 | Review fixes: finding stage only through its own steps; locked sign-offs immutable (section 14.1). |
+| 2026-12-03 | Workstreams B and C started on `claude/audit-findings-control-tracking` (section 15). |

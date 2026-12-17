@@ -212,7 +212,7 @@ def test_the_controls_workbook_has_the_cover_the_summary_and_a_sheet_per_framewo
 HOSTILE = 'Q3 "audit" “smart” 安全 \r\nX-Injected: 1'
 
 
-def test_an_evidence_bundle_is_named_in_ascii_whatever_the_audit_or_the_control_is_called(web):
+def test_an_evidence_bundle_is_named_in_ascii_whatever_the_audit_or_the_control_is_called(web, tmp_path, monkeypatch):
     """The bundle name was the audit's or the control's own text: a smart quote or a Chinese letter made the header impossible
     to encode (HTTP 500) and a straight quote ended the file name early."""
     db, unit = web.world.db, web.world.unit
@@ -221,12 +221,19 @@ def test_an_evidence_bundle_is_named_in_ascii_whatever_the_audit_or_the_control_
     control = _insert(db, "grid_controls", audit_id=audit, framework_id=fw, control_id='A.5 "q" “s”', name="A control",
                       status="Not Started")
     item = _insert(db, "grid_evidence_items", control_id=control, name="Evidence")
+    from modules.grid import routes as grid_routes
+
+    monkeypatch.setattr(grid_routes, "UPLOAD_DIR", tmp_path)
+    (tmp_path / "missing").mkdir()
+    proof = tmp_path / "missing" / "x.pdf"
+    proof.write_bytes(b"verified test file")
     _insert(db, "grid_evidence_files", evidence_item_id=item, control_id=control, filename="x.pdf", original_name="x.pdf",
-            file_path="missing/x.pdf", status="Uploaded")
+            file_path=str(proof), status="Uploaded")
+    assert web(f"/grid/api/evidence/audit/{audit}/download-all", name="dpo_a").status_code == 403
     for path in (f"/grid/api/evidence/{control}/download-all", f"/grid/api/evidence/audit/{audit}/download-all"):
-        answer = web(path, name="dpo_a")
-        assert answer.status_code == 200, path
-        assert re.fullmatch(r'attachment; filename="evidence_[A-Za-z0-9._-]+\.zip"', answer.headers["content-disposition"]), \
+        answer = web(path, name="super")
+        assert answer.status_code == 200, (path, answer.text[:200])
+        assert re.fullmatch(r'attachment; filename="(?:evidence_|audit_)[A-Za-z0-9._-]+\.zip"', answer.headers["content-disposition"]), \
             answer.headers["content-disposition"]
         assert answer.headers["x-content-type-options"] == "nosniff" and answer.headers["cache-control"] == "no-store"
         assert "x-injected" not in answer.headers

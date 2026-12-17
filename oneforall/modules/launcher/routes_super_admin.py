@@ -353,11 +353,13 @@ async def delete_org_user(request: Request, org_id: int, user_id: int):
         # NULL out nullable user_id columns that are references, not ownership.
         for tbl in (
             "audit_log",
-            "grid_control_comments", "grid_remote_participants",
+            "grid_control_comments", "grid_nc_comments", "grid_remote_participants",
             "grid_remote_notes", "bcm_training_attestations",
         ):
             with attempt(db, f"clear user_id on {tbl}"):
                 db.execute(f"UPDATE {tbl} SET user_id=NULL WHERE user_id=%s", (uid,))
+        with attempt(db, "clear actor_id on grid_nc_events"):
+            db.execute("UPDATE grid_nc_events SET actor_id=NULL WHERE actor_id=%s", (uid,))
 
         # Delete records owned by the user.
         for tbl in ("notifications", "user_preferences", "grid_reminders",

@@ -329,6 +329,33 @@ def _grid_ncs(db, user, scope):
     } for r in rows]
 
 
+def _grid_resubmit(db, user, scope):
+    """A file this person added that a reviewer rejected, and that nothing newer has replaced yet (audit workflow plan,
+    B4 and D6): the rejection asks for a new file, it does not raise a finding. Gone once a newer file is added for the
+    same control and evidence item, the control is done, or the audit is locked."""
+    where, params = _bu_filter("a.business_unit_id", scope)
+    rows = db.execute(
+        "SELECT ef.id, ef.control_id, ef.original_name, c.name AS control_name, c.control_id AS ref, c.due_date, "
+        "a.id AS audit_id, a.name AS audit_name, a.business_unit_id FROM grid_evidence_files ef "
+        "JOIN grid_controls c ON c.id=ef.control_id JOIN grid_audits a ON a.id=c.audit_id "
+        "WHERE ef.uploaded_by=%s AND ef.status IN ('rejected','Rejected') AND COALESCE(a.is_locked,0)=0 "
+        "AND COALESCE(c.status,'') NOT IN ('Complete','N/A','Not Applicable') "
+        "AND NOT EXISTS (SELECT 1 FROM grid_evidence_files n WHERE n.control_id=ef.control_id AND n.id>ef.id "
+        "AND COALESCE(n.evidence_item_id,0)=COALESCE(ef.evidence_item_id,0)) "
+        f"AND {where} ORDER BY ef.id DESC LIMIT 100",
+        [user["id"]] + params,
+    ).fetchall()
+    return [{
+        "source_module": "grid", "entity_type": "evidence_file", "entity_id": r["id"],
+        "action": "resubmit_evidence",
+        "title": f"Re-submit evidence: {r['original_name'] or 'a file'} for {r['ref'] or r['control_name']}"[:200],
+        "due_date": r["due_date"], "priority": "medium", "org_id": user.get("org_id"),
+        "business_unit_id": r["business_unit_id"], "link": f"/grid/?open=control:{r['control_id']}",
+        "section": _section_for("open", r["due_date"]),
+        "context": {"kind": "audit", "id": r["audit_id"], "title": r["audit_name"]},
+    } for r in rows]
+
+
 def _grid_assignments(db, user):
     """Audit questions sent to this person, and answers waiting for their review (plan 24, CISO 03). Not gated on
     GRID access: the person who answers usually has none, and the assignment itself is what lets them in."""
@@ -953,6 +980,7 @@ def _collect(db, user: dict, scope, only=None) -> tuple:
         ("workflow_actions", None, lambda: _workflow_actions(db, user)),
         ("grid_non_conformances", "grid", lambda: _grid_ncs(db, user, scope)),
         ("grid_assignments", None, lambda: _grid_assignments(db, user)),
+        ("grid_resubmit", "grid", lambda: _grid_resubmit(db, user, scope)),
         ("erm_reviews", "erm", lambda: _erm_reviews(db, user, scope)),
         ("erm_acceptances", "erm", lambda: _erm_acceptance_actions(db, user, scope)),
         ("erm_scenarios", "erm", lambda: _erm_scenarios(db, user, scope)),
@@ -1069,7 +1097,7 @@ TEAM_TOP = 5      # overdue items named for each person
 # incidents, statutory deadlines, evidence waiting for any reviewer). Only assigned work is counted against a person,
 # so the same shared item is not charged to everyone on the team.
 _ASSIGNED_SOURCES = ("aria_approvals", "task_board", "workflow_actions", "grid_non_conformances", "grid_assignments",
-                     "erm_reviews",
+                     "grid_resubmit", "erm_reviews",
                      "orm_reviews", "change_reviews", "ai_governance")
 _ASSIGNED_AI = ("ai_condition", "ai_intake_returned", "ai_decision_waiting")
 _TEAM_SECTIONS = ("overdue", "due_soon", "needs_my_action", "waiting_on_others")

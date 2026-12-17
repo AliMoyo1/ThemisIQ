@@ -44,6 +44,7 @@ async function loadTrends(){
   const requestId = ++trendRequestSequence;
   const days = document.getElementById('trendDays').value;
   let nextTrends;
+  let unavailable=false;
   try{
     const [cR,rR,aR,pR] = await Promise.all([
       fetch(`/api/analytics/trends?metric=compliance_pct&days=${days}`),
@@ -51,6 +52,7 @@ async function loadTrends(){
       fetch(`/api/analytics/trends?metric=audits_active&days=${days}`),
       fetch(`/api/analytics/trends?metric=breaches_open&days=${days}`),
     ]);
+    unavailable=[cR,rR,aR,pR].some(response=>!response.ok);
     nextTrends = {
       compliance: cR.ok ? await cR.json() : [],
       risks: rR.ok ? await rR.json() : [],
@@ -58,10 +60,15 @@ async function loadTrends(){
       privacy: pR.ok ? await pR.json() : [],
     };
   }catch(e){
+    unavailable=true;
     nextTrends = {compliance:[],risks:[],audits:[],privacy:[]};
   }
   if(requestId !== trendRequestSequence) return;
   trendData = nextTrends;
+  const dates=new Set(Object.values(nextTrends).flat().map(row=>String(row.date||'').slice(0,10)).filter(Boolean));
+  const note=document.getElementById('trendCoverage');
+  if(note)note.textContent=unavailable?'Trend coverage could not be verified. Retry before using these charts.':
+    dates.size+' recorded day(s) in the selected period. Missing days are unmeasured, not zero.';
   renderAllCharts();
 }
 

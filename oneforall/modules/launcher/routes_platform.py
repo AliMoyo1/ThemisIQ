@@ -452,14 +452,17 @@ async def api_analytics_trends(request: Request):
     db = get_db()
     try:
         metric = request.query_params.get("metric", "compliance_pct")
-        days = int(request.query_params.get("days", "30"))
+        raw_days = request.query_params.get("days", "30")
+        if not raw_days.isascii() or not raw_days.isdigit() or not 1 <= int(raw_days) <= 365:
+            return _JSONResp({"error": "Choose 1 to 365 days"}, status_code=422)
+        days = int(raw_days)
         module = request.query_params.get("module", "")
 
         where = ["metric_name = %s"]
         params = [metric]
         if module:
             where.append("module = %s"); params.append(module)
-        where.append(f"snapshot_date >= {sql_date_offset(f'-{int(days)} days')}")
+        where.append(f"snapshot_date >= {sql_date_offset(f'-{days} days')}")
 
         rows = db.execute(
             f"SELECT snapshot_date, metric_value FROM analytics_snapshots "
