@@ -4,3 +4,7 @@
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:152
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:155
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:158
+
+# A false positive in the holistic plan added by f3b4aa91: the match is the prose "secret scan, route/capability
+# inventory" in a list of checks; no credential is present.
+f3b4aa91b4e626acbc92a5bc0c23562e3bd39ae2:plans/2026-12-holistic-build-and-assurance-plan.md:generic-api-key:96
