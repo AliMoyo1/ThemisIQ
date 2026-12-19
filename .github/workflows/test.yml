@@ -175,7 +175,8 @@ jobs:
             tests/test_postgres_init.py::test_ai_policy_allowance_and_usage_run_inside_each_tenant_on_real_postgres \
             tests/test_postgres_init.py::test_two_workers_cannot_reserve_the_same_ai_allowance_on_real_postgres \
             tests/test_postgres_init.py::test_findings_tracker_and_control_tracking_run_on_real_postgres \
-            tests/test_postgres_init.py::test_grid_mentions_and_audit_records_are_tenant_isolated_for_an_ordinary_role_on_real_postgres
+            tests/test_postgres_init.py::test_grid_mentions_and_audit_records_are_tenant_isolated_for_an_ordinary_role_on_real_postgres \
+            tests/test_postgres_init.py::test_password_reset_and_demo_notice_status_run_on_real_postgres
 
       - name: Run isolated group oversight pilot
         working-directory: oneforall

@@ -1037,6 +1037,8 @@ The `Maturity / notes` column comes from the human-reviewed `docs/capability_ann
 | PUT | `/api/my-email-preferences` | authenticated | - | - | - |  |
 | GET | `/change-password` | authenticated | - | - | - |  |
 | POST | `/change-password` | authenticated | - | - | - |  |
+| GET | `/forgot-password` | public | - | - | - |  |
+| POST | `/forgot-password` | public | - | - | - |  |
 | GET | `/login` | public | - | - | - |  |
 | POST | `/login` | public | - | - | - |  |
 | GET | `/logout` | public | - | - | - |  |
@@ -1047,6 +1049,8 @@ The `Maturity / notes` column comes from the human-reviewed `docs/capability_ann
 | GET | `/mfa/verify` | public | - | - | - |  |
 | POST | `/mfa/verify` | public | - | - | - |  |
 | GET | `/profile` | authenticated | - | - | - |  |
+| GET | `/reset-password` | public | - | - | - |  |
+| POST | `/reset-password` | public | - | - | - |  |
 
 ## `modules.launcher.routes_calendar`
 

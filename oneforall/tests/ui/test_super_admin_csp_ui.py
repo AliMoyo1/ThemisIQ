@@ -14,7 +14,7 @@ def test_super_admin_filters_module_toggle_and_demo_actions_under_strict_csp(log
     demos = [{
         "id": 5, "name": "Demo Contact", "email": "demo@example.invalid",
         "company": "Example", "plan": "enterprise",
-        "created_at": "2026-11-07", "contacted": False,
+        "created_at": "2026-11-07", "contacted": False, "notify_status": "failed",
     }]
     writes = []
 
@@ -38,7 +38,7 @@ def test_super_admin_filters_module_toggle_and_demo_actions_under_strict_csp(log
     script_policy = response.headers["content-security-policy"].split("script-src ", 1)[1].split(";", 1)[0]
     assert "'unsafe-inline'" not in script_policy
     assert "script-src-attr 'none'" in response.headers["content-security-policy"]
-    assert page.locator('script[src="/static/js/super_admin.js"]').count() == 1
+    assert page.locator('script[src^="/static/js/super_admin.js"]').count() == 1
     page.locator('#orgsBody [data-sa-org-id="7"]').wait_for()
     assert page.locator("script:not([src]), [onclick], [onchange], [oninput], [onkeyup]").count() == 0
 
@@ -68,6 +68,7 @@ def test_super_admin_filters_module_toggle_and_demo_actions_under_strict_csp(log
     page.locator("#createOrgModal").wait_for(state="hidden")
 
     page.locator('[data-dr-filter="pending"]').click()
+    assert "Notice not sent (failed)" in page.locator("#drBody").inner_text(), "a lead whose mail did not leave says so"
     page.locator('#drBody [data-sa-demo-contact="5"]').click()
     page.wait_for_function("() => document.querySelector('#drBody')?.textContent.includes('Demo Contact')")
     assert any(method == "POST" for method, _ in writes)

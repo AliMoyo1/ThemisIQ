@@ -366,7 +366,7 @@ async def delete_org_user(request: Request, org_id: int, user_id: int):
                     "grid_audit_signoffs", "bcm_chat_messages",
                     "erm_chat_messages", "orm_chat_messages",
                     "grid_digest_subscriptions",
-                    "user_roles", "sessions"):
+                    "grid_nc_mentions", "user_roles", "sessions", "password_reset_tokens"):
             with attempt(db, f"delete {tbl} rows of the user"):
                 db.execute(f"DELETE FROM {tbl} WHERE user_id=%s", (uid,))
 
@@ -406,7 +406,7 @@ async def list_demo_requests(request: Request):
     try:
         rows = db.execute(
             "SELECT id, name, email, company, plan, ip_address, contacted, "
-            "contacted_at, notes, created_at FROM demo_requests ORDER BY created_at DESC"
+            "contacted_at, notes, created_at, notify_status FROM demo_requests ORDER BY created_at DESC"
         ).fetchall()
         return JSONResponse([dict(r) for r in rows])
     finally:

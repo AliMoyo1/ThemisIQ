@@ -155,6 +155,8 @@ def test_a_person_with_another_role_besides_writes_as_that_role_allows(app_as):
 # Writes that do not sign in through require_auth or require_capability, and why that is safe.
 _OUTSIDE_THE_DECORATORS = {
     ("routes_auth.py", "/login"), ("routes_auth.py", "/mfa/verify"),  # signing in
+    # A forgotten password: no one is signed in; the link's single-use token is the authority (core/password_reset.py)
+    ("routes_auth.py", "/forgot-password"), ("routes_auth.py", "/reset-password"),
     ("routes_api_v1.py", "/risks"), ("routes_api_v1.py", "/risks/{rid}"),  # API keys an administrator issues
 }
 _GUARDS = re.compile(r"@(require_auth|require_capability|_require_cap|require_module|require_super_admin)\b")

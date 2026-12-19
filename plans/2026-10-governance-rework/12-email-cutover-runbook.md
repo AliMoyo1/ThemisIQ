@@ -1,17 +1,27 @@
 # 12. Email provider cutover runbook (plan 06, phase E4)
 
-**Status:** Written 2026-10-15. The seams this runbook uses are built: pausing and resuming the outbox, and the comparison of
-deliveries by provider on the Email Settings page. Nothing in this runbook has been run, because no managed sender identity
-exists yet. It is for the person who owns the mail account and the sending domain.
+**Status:** Written 2026-10-15; updated 2026-12-14. The owner now reports that `admin@themisiq.net` is available. This
+supersedes the earlier "no managed sender identity" assumption; the provider, send-as rights, DNS authentication, service
+credentials, monitored inbox and live delivery have not been verified. No cutover is evidenced by this document. See the
+[holistic email build and assurance sequence](../2026-12-holistic-build-and-assurance-plan.md#phase-3a--email-identity-account-recovery-and-delivery).
+
+**Current source gaps:** the login page links to `/forgot-password`, but there is no self-service reset route in the inspected
+master; the demo endpoint can return success after its database insert fails. Complete and verify E1/E2 in the holistic plan
+before claiming password recovery or reliable demo capture. The owner-reported mailbox does not close either code gap.
 
 ## Before the day
 
-1. Have the new sender ready: a domain you control, SPF and DKIM published for it, DMARC at least in monitoring mode, a
-   mailbox or service identity that is allowed to send as the From address, and its credentials in the service environment
-   (`SMTP_PASS` or `MS_CLIENT_SECRET` or `SENDGRID_API_KEY`). Do not type them into the settings page.
+1. Confirm who hosts `admin@themisiq.net`, who monitors it, and whether its mailbox or service identity may send as the
+   From address. Inventory current MX/SPF/DKIM/DMARC before changing DNS. Publish the chosen provider's SPF/DKIM and
+   monitor DMARC alignment without clobbering other authorized senders. Keep app-scoped credentials in the root-owned
+   service environment and recovery store (`SMTP_PASS`, `MS_CLIENT_SECRET` or `SENDGRID_API_KEY` as appropriate). Do not
+   type secrets into the settings page or send them in chat.
 2. Decide the From and Reply-To addresses and who reads replies and bounces (owner questions 1 and 2 in
    [09](09-email-inventory.md)). Set `SMTP_REPLY_TO` if replies are monitored.
-3. Check `APP_URL` is the HTTPS address people use. A message links there.
+3. Check `APP_URL=https://app.themisiq.net`, `ADMIN_EMAIL=admin@themisiq.net`, the authorized `SMTP_FROM` and the
+   monitored `SMTP_REPLY_TO=admin@themisiq.net`. The settings-table `email_provider` overrides `EMAIL_PROVIDER` in the
+   environment, so inspect the effective provider first. The current `SMTP_REPLY_TO` header is built on the SMTP path;
+   if the chosen provider is Microsoft Graph or SendGrid, verify its Reply-To behavior before cutover.
 4. Note the count of messages by provider for the last 30 days (Email Settings, Delivery queue). That is the baseline.
 
 ## Cutover
@@ -20,10 +30,13 @@ exists yet. It is for the person who owns the mail account and the sending domai
    held. Everything else waits.
 2. Wait until no message is in the state *sending* and the queue shows nothing you expect to leave under the old identity.
    A message already accepted by the old provider stays under it in the comparison.
-3. Change the provider and the sender on the Email Settings page, restart the service if you changed an environment value.
+3. Change the non-secret provider/sender settings and the private service environment as appropriate. Restart the service
+   if you changed environment values. Recheck effective provider, credential source, sender and app origin without
+   printing secrets. Critical messages can bypass a paused ordinary outbox; keep live reset/demo testing controlled.
 4. Press **Send test email**. The page says whether the new provider accepted it, and asks you to say whether it arrived.
-   Confirm receipt from the mailbox. Look at the message headers: SPF, DKIM and DMARC should read pass and the From domain
-   should align.
+   Confirm receipt in an internal mailbox and at a different email domain. Look at the message headers: SPF, DKIM and
+   DMARC should pass with the expected From domain alignment. Confirm Reply-To reaches the monitored inbox. Provider
+   acceptance alone does not prove receipt.
 5. **Resume sending.** Watch the comparison: the new provider's accepted count should rise and its failed count should stay
    at zero. A permanent failure shows in the attention list with its reason class and code.
 6. After a few days with no unexplained failures, revoke the old credential (for the temporary Gmail account, the app

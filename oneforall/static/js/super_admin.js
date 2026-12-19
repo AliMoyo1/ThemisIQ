@@ -483,6 +483,10 @@ function renderDemoRequests() {
     var status = r.contacted
       ? '<span class="badge badge-green">Contacted</span>'
       : '<span class="badge badge-amber">Pending</span>';
+    // The operator notice (E2): anything but provider_accepted means no mail left for this lead.
+    if (r.notify_status && r.notify_status !== 'provider_accepted') {
+      status += ' <span class="badge badge-amber">Notice not sent (' + esc(String(r.notify_status).replace(/_/g, ' ')) + ')</span>';
+    }
     var contactBtn = r.contacted ? '' :
       '<button class="sa-btn sa-btn-primary" data-sa-demo-contact="' + (requestId||'') + '" data-s="sb73c9e5">Mark Contacted</button>';
     return '<tr>' +

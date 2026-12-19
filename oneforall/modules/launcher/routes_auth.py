@@ -420,6 +420,97 @@ async def change_password_submit(request: Request,
     return response
 
 
+# ── Self-service password reset (E1) ───────────────────────────────────────
+# plans/2026-12-holistic-build-and-assurance-plan.md section 7.4. The request page answers the same way for any
+# well-formed address and does the work after the reply; the token lives in the link's URL fragment and only its
+# digest is stored (core/password_reset.py).
+
+def _reset_page(request: Request, mode: str, csrf: str = "", **extra):
+    from core.password_reset import TOKEN_TTL_MINUTES
+    ctx = {"mode": mode, "csrf_token": csrf, "ttl_minutes": TOKEN_TTL_MINUTES, **extra}
+    resp = templates.TemplateResponse(request, "password_reset.html", ctx)
+    if csrf:
+        resp.set_cookie("csrf_token", csrf, httponly=True, samesite="strict", path="/", max_age=3600, secure=_SECURE)
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    # same-origin, not no-referrer: with no-referrer a browser posts the form with "Origin: null", which the
+    # origin guard refuses. Nothing goes to another site, and the token sits in the fragment, never in a Referer.
+    resp.headers["Referrer-Policy"] = "same-origin"
+    return resp
+
+
+@router.get("/forgot-password", response_class=HTMLResponse)
+async def forgot_password_page(request: Request):
+    if await get_current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return _reset_page(request, "request", generate_csrf_token())
+
+
+@router.post("/forgot-password", response_class=HTMLResponse)
+async def forgot_password_submit(request: Request, email: str = Form(""), csrf_token: str = Form("")):
+    from starlette.background import BackgroundTask
+    from core.email import valid_address
+    from core.password_reset import email_digest, request_reset
+    if not validate_csrf(request, csrf_token):
+        return _reset_page(request, "request", generate_csrf_token(), error="Invalid request. Please try again.")
+    client_ip = request.client.host if request.client else "unknown"
+    email = (email or "").strip()
+    if not valid_address(email):
+        return _reset_page(request, "request", generate_csrf_token(), error="Enter a valid email address.")
+    keys = (f"pwreset-ip:{client_ip}", f"pwreset-addr:{email_digest(email)}")
+    if not all(check_rate_limit(k) for k in keys):
+        return _reset_page(request, "request", generate_csrf_token(),
+                           error="Too many reset requests. Please wait 5 minutes.")
+    for key in keys:
+        record_failed_login(key)
+    # The same page whatever the address; the lookup and the mail happen after the reply.
+    resp = _reset_page(request, "sent")
+    resp.background = BackgroundTask(request_reset, email, client_ip)
+    return resp
+
+
+@router.get("/reset-password", response_class=HTMLResponse)
+async def reset_password_page(request: Request):
+    return _reset_page(request, "set", generate_csrf_token())
+
+
+@router.post("/reset-password", response_class=HTMLResponse)
+async def reset_password_submit(request: Request, token: str = Form(""), new_password: str = Form(""),
+                                confirm_password: str = Form(""), csrf_token: str = Form("")):
+    from starlette.concurrency import run_in_threadpool
+    from core.password_reset import INVALID_LINK, ResetRefused, complete_reset
+    token = (token or "").strip()
+    if not validate_csrf(request, csrf_token):
+        return _reset_page(request, "set", generate_csrf_token(), token=token,
+                           error="Invalid request. Please try again.")
+    client_ip = request.client.host if request.client else "unknown"
+    key = f"pwreset-use:{client_ip}"
+    if not check_rate_limit(key):
+        return _reset_page(request, "set", generate_csrf_token(), token=token,
+                           error="Too many attempts. Please wait 5 minutes.")
+    if not token:
+        return _reset_page(request, "invalid", error=INVALID_LINK)
+    if new_password != confirm_password:
+        return _reset_page(request, "set", generate_csrf_token(), token=token,
+                           error="The two new password fields don't match.")
+    if len(new_password) > 200:
+        return _reset_page(request, "set", generate_csrf_token(), token=token,
+                           error="Use at most 200 characters.")
+    pw_error = _validate_password(new_password)
+    if pw_error:
+        return _reset_page(request, "set", generate_csrf_token(), token=token, error=pw_error)
+    try:
+        await run_in_threadpool(complete_reset, token, new_password, client_ip)
+    except ResetRefused as exc:
+        record_failed_login(key)
+        if str(exc) == INVALID_LINK:
+            return _reset_page(request, "invalid", error=INVALID_LINK)
+        return _reset_page(request, "set", generate_csrf_token(), token=token, error=str(exc))
+    resp = _reset_page(request, "done")
+    resp.delete_cookie(settings.SESSION_COOKIE_NAME, path="/")
+    return resp
+
+
 # ── Auth API ────────────────────────────────────────────────────────────────
 
 @router.get("/api/auth/me")

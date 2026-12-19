@@ -1,6 +1,8 @@
 # Security cutover: MFA, API keys, and organization AI policy
 
-This is the application release procedure. The separate nginx-only hotfix below has been applied, but the application security release and MFA migration have not. Run the remaining steps with the VPS operator and integration owners. Keep environment values, generated MFA keys, API key plaintext, and backup credentials out of tickets and chat.
+> Historical October 2026 runbook. The operator later reported successful app release and MFA migration in this chat; the pre-release language below reflects its original writing date. Recheck the current VPS before reusing any step. Organization AI policy authorizes categories but does not sanitize provider-bound PII. The [PII egress minimization plan](../../plans/2026-12-pii-egress-minimization.md) is a separate, unimplemented proposal.
+
+At the time this procedure was written, the separate nginx-only hotfix had been applied, while the application security release and MFA migration were still pending. The later operator-reported release and migration are described in the banner above. Revalidate the live state before applying any remaining steps with the VPS operator and integration owners. Keep environment values, generated MFA keys, API key plaintext, and backup credentials out of tickets and chat.
 
 ## Observed production preparation, 2026-10-22
 

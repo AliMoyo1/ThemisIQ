@@ -4,3 +4,8 @@
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:152
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:155
 0e507b940e35c0f022c478470de38ca884ffee3e:oneforall/tests/test_evidence_vault_reads.py:generic-api-key:158
+
+# False positives: plain prose in a list of checks in the holistic plan (f3b4aa91), and the first wording of
+# this note (d4a1d382), which quoted that prose. No credential is present in either.
+f3b4aa91b4e626acbc92a5bc0c23562e3bd39ae2:plans/2026-12-holistic-build-and-assurance-plan.md:generic-api-key:96
+d4a1d382f7c0b5b2c2c7d6dd9794a879704fbf76:.gitleaksignore:generic-api-key:8

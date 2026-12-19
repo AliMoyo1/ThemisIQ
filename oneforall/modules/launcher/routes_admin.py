@@ -64,6 +64,10 @@ _USER_REFERENCE_TABLES = [
     ("workflow_instances", ["started_by"],             "workflow(s) started"),
     ("email_reminders",    ["recipient_id", "created_by"], "reminder(s)"),
     ("evidence_items",     ["uploaded_by"],            "evidence item(s)"),
+    # GRID finding history, comments and mentions reference the person; the database refuses to drop them silently.
+    ("grid_nc_events",     ["actor_id"],               "finding history entries"),
+    ("grid_nc_comments",   ["user_id"],                "finding comment(s)"),
+    ("grid_nc_mentions",   ["user_id"],                "finding mention(s)"),
 ]
 
 
@@ -576,6 +580,7 @@ async def admin_hard_delete_user(request: Request, uid: int,
 
         username = target["username"]
         db.execute("DELETE FROM sessions WHERE user_id=%s", (uid,))
+        db.execute("DELETE FROM password_reset_tokens WHERE user_id=%s", (uid,))
         db.execute("DELETE FROM user_roles WHERE user_id=%s", (uid,))
         db.execute("DELETE FROM users WHERE id=%s", (uid,))
         db.commit()
@@ -607,6 +612,9 @@ async def admin_reset_password(request: Request, uid: int,
             (hash_password(temp_pw), uid),
         )
         db.execute("DELETE FROM sessions WHERE user_id=%s", (uid,))
+        # A self-service reset link sent earlier must not undo the administrator's reset.
+        from core.password_reset import void_links_in_db
+        void_links_in_db(db, uid)
         db.commit()
         log_audit(admin, "platform",
                   "Reset password for " + target["username"],

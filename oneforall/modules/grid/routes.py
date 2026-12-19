@@ -466,6 +466,8 @@ async def grid_index(request: Request):
         "module": "grid",
         "can_assign_grid": has_capability(request.state.user, "grid.control.assign"),
         "can_view_grid_report": has_capability(request.state.user, "grid.report.view"),
+        "can_pick_people": (has_capability(request.state.user, "grid.control.assign")
+                            or has_capability(request.state.user, "grid.finding.raise")),
         **shell_ctx(request, active_module="grid", active_section=active_section),
     })
 
@@ -1267,9 +1269,13 @@ async def api_audit_package(request: Request, audit_id: int):
         path = _legacy_grid_file(file.get("file_path") or "")
         return (path, None) if path else None
 
+    # Reading, hashing and zipping up to 256 MiB must not hold the event loop: other requests keep being served.
+    from functools import partial
+    from starlette.concurrency import run_in_threadpool
     try:
-        package = build_package(audit, controls, findings, files, checklist,
-                                actor_id=_uid(request), filters=filters, resolve_file=resolve_file)
+        package = await run_in_threadpool(partial(
+            build_package, audit, controls, findings, files, checklist,
+            actor_id=_uid(request), filters=filters, resolve_file=resolve_file))
     except PackageUnavailable as exc:
         raise HTTPException(409, str(exc)) from exc
     try:

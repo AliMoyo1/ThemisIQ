@@ -1,5 +1,9 @@
 # ARIA template design build: ledger
 
+## Current status: 2026-12-14
+
+The template design and subsequent image/edit guards were merged in PR #61 at master `3dd8dd7b`. The branch description and test notes below record the build sequence, not current production state. Representative generated PDF visual comparison, customer acceptance and deployment of this exact revision remain unverified. No PII sanitizer is part of this work; see [the PII minimization plan](2026-12-pii-egress-minimization.md).
+
 Spec: `plans/2026-11-aria-template-design-extraction.md` (Codex, 2026-11-29). This ledger records what is built, the
 decisions taken where the spec leaves a choice, and every change as it is made.
 

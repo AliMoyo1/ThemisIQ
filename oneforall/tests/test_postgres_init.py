@@ -424,6 +424,48 @@ def test_findings_tracker_and_control_tracking_run_on_real_postgres(pg):
     assert t["controls"][str(control)]["days"] == 0 and t["controls"][str(control)]["at_least"] is False
 
 
+def test_password_reset_and_demo_notice_status_run_on_real_postgres(pg, monkeypatch):
+    """A reset link is issued, used once and voided on PostgreSQL as on SQLite, and the demo request's notice status
+    column exists after a fresh start (plans/2026-12-holistic-build-and-assurance-plan.md section 7, E1 and E2)."""
+    import re
+    from core import email as mail
+    from core import password_reset as pr
+    from core.auth import create_session, hash_password, verify_password
+    sent = []
+    monkeypatch.setattr(mail, "send_email",
+                        lambda **kw: sent.append(kw) or {"status": mail.STATUS_ACCEPTED, "ok": True, "provider": "x"})
+    monkeypatch.setenv("APP_URL", "https://app.example.test")
+    pg.init_db()
+    db = pg.get_db_bypass_rls()
+    try:
+        org = db.execute("INSERT INTO organizations (name, slug) VALUES ('Reset org','reset-org') RETURNING id"
+                         ).fetchone()[0]
+        uid = db.execute("INSERT INTO users (username, email, full_name, password_hash, org_id, is_active) "
+                         "VALUES ('pg-reset', 'PG-Reset@example.test', 'Pg Reset', %s, %s, 1) RETURNING id",
+                         (hash_password("Old-Passw0rd!"), org)).fetchone()[0]
+        db.execute("INSERT INTO demo_requests (name, email, notify_status) VALUES ('x', 'x@example.test', 'failed')")
+        db.commit()
+    finally:
+        db.close()
+    create_session(uid, ip="203.0.113.8")
+
+    assert pr.request_reset("pg-reset@example.test") == ["sent:provider_accepted"], "the address matches any case"
+    token = re.search(r"#([A-Za-z0-9_-]+)", sent[0]["body_text"]).group(1)
+    assert pr.complete_reset(token, "New-Passw0rd!") == uid
+    with pytest.raises(pr.ResetRefused):
+        pr.complete_reset(token, "Third-Passw0rd!")
+    db = pg.get_db_bypass_rls()
+    try:
+        row = db.execute("SELECT password_hash FROM users WHERE id=%s", (uid,)).fetchone()
+        assert verify_password("New-Passw0rd!", row[0])
+        assert db.execute("SELECT COUNT(*) FROM sessions WHERE user_id=%s", (uid,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM password_reset_tokens WHERE user_id=%s AND used_at IS NULL",
+                          (uid,)).fetchone()[0] == 0
+        assert db.execute("SELECT notify_status FROM demo_requests WHERE email='x@example.test'").fetchone()[0] == "failed"
+    finally:
+        db.close()
+
+
 def test_template_design_and_logo_library_run_on_real_postgres(pg, tmp_path):
     """The template design columns and the organization logo library exist after a fresh start, and adding, choosing
     and removing a logo behave on PostgreSQL as on SQLite (plans/2026-11-aria-template-build-ledger.md, D10, D11)."""

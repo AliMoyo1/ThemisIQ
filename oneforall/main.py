@@ -458,9 +458,55 @@ async def demo_request_preflight():
     return JSONResponse({}, headers=_DEMO_CORS)
 
 
+_DEMO_DEDUPE_MINUTES = 10
+
+
+def _notify_demo_request(req_id: int) -> None:
+    """Tell the operator a demo request arrived, after the reply has gone. The message carries the request number and a
+    link to the super admin console, never the person's name, email or company. Its outcome is stored on the row, so a
+    lead whose notice did not leave the platform shows as such (plans/2026-12-holistic-build-and-assurance-plan.md E2)."""
+    import html as _html
+    from core.email import app_origin, send_email
+    from database import get_db
+    admin_to = settings.ADMIN_EMAIL or settings.SMTP_USER
+    status = "no_recipient"
+    if admin_to:
+        origin = app_origin()
+        ref = f"DR-{int(req_id)}"
+        where = f"{origin}/super-admin" if origin else ""
+        lead = f"A demo request was received. Reference: {ref}."
+        go = (f"Open the super admin console to read it: {where}" if where
+              else "Sign in to ThemisIQ and open the super admin console to read it.")
+        esc = _html.escape
+        link = (f'<p><a href="{esc(where, quote=True)}">Open the super admin console</a></p>' if where
+                else f"<p>{esc(go)}</p>")
+        try:
+            outcome = send_email(to=admin_to, subject=f"ThemisIQ: new demo request {ref}",
+                                 body_html=f"<p>{esc(lead)}</p>{link}", body_text=f"{lead}\n{go}\n")
+            status = str(outcome.get("status") or "failed")
+        except Exception as exc:  # send_email never raises; this is a last guard so the status is still stored
+            status = "failed"
+            log.warning("Demo request %s notice failed (%s); the request is saved", req_id, type(exc).__name__)
+        if status != "provider_accepted":
+            log.warning("Demo request %s notice was not accepted by a mail provider (%s); the request is saved",
+                        req_id, status)
+    db = get_db()
+    try:
+        db.execute("UPDATE demo_requests SET notify_status=%s WHERE id=%s", (status[:40], req_id))
+        db.commit()
+    except Exception as exc:
+        log.error("Demo request %s notice status could not be stored (%s)", req_id, type(exc).__name__)
+    finally:
+        db.close()
+
+
 @app.post("/api/demo-request")
 async def demo_request(request: Request):
+    from datetime import timedelta
+    from starlette.background import BackgroundTask
+    from core.email import valid_address
     from core.middleware import check_rate_limit, record_failed_login
+    from core.timeutils import utcnow
     ip_address = request.client.host if request.client else "unknown"
     throttle_key = f"demo-request:{ip_address}"
     if not check_rate_limit(throttle_key):
@@ -470,60 +516,49 @@ async def demo_request(request: Request):
     try:
         from core.sanitize import sanitize_dict
         body = sanitize_dict(await request.json())
+        if not isinstance(body, dict):
+            raise ValueError("not an object")
     except Exception:
         return JSONResponse({"ok": False, "error": "Invalid request."}, status_code=400, headers=_DEMO_CORS)
 
-    name    = (body.get("name") or "").strip()
-    email   = (body.get("email") or "").strip()
-    company = (body.get("company") or "").strip()
-    plan    = (body.get("plan") or "").strip()
+    fields = {k: body.get(k) for k in ("name", "email", "company", "plan")}
+    if any(v is not None and not isinstance(v, str) for v in fields.values()):
+        return JSONResponse({"ok": False, "error": "Name and valid email are required."}, status_code=422,
+                            headers=_DEMO_CORS)
+    name, email, company, plan = ((fields[k] or "").strip() for k in ("name", "email", "company", "plan"))
+    if (not name or len(name) > 120 or not valid_address(email) or len(company) > 160 or len(plan) > 80):
+        return JSONResponse({"ok": False, "error": "Name and valid email are required."}, status_code=422,
+                            headers=_DEMO_CORS)
 
-    if (not name or not email or "@" not in email or
-            len(name) > 120 or len(email) > 254 or
-            len(company) > 160 or len(plan) > 80):
-        return JSONResponse({"ok": False, "error": "Name and valid email are required."}, status_code=422, headers=_DEMO_CORS)
-
-    log.info("Demo request: name=%s email=%s company=%s plan=%s ip=%s", name, email, company, plan, ip_address)
-
-    # Persist first — email is best-effort and must never lose the lead
+    # Save before replying. A failure is reported, not hidden behind a success, and nothing is mailed.
+    now = utcnow()
     try:
-        from database import get_db
+        from database import get_db, insert_returning_id
         db = get_db()
-        db.execute(
-            "INSERT INTO demo_requests (name, email, company, plan, ip_address) VALUES (%s, %s, %s, %s, %s)",
-            (name, email, company or None, plan or None, ip_address),
-        )
-        db.commit()
-        db.close()
+        try:
+            recent = db.execute(
+                "SELECT id FROM demo_requests WHERE LOWER(email)=LOWER(%s) AND created_at >= %s ORDER BY id DESC",
+                (email, (now - timedelta(minutes=_DEMO_DEDUPE_MINUTES)).strftime("%Y-%m-%d %H:%M:%S"))).fetchone()
+            if recent:
+                # A double click or a retry: answer the same way, without a second lead or a second notice.
+                log.info("Demo request %s repeated within %s minutes; not saved again", recent["id"],
+                         _DEMO_DEDUPE_MINUTES)
+                return JSONResponse({"ok": True}, headers=_DEMO_CORS)
+            req_id = insert_returning_id(
+                db, "INSERT INTO demo_requests (name, email, company, plan, ip_address, created_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s)",
+                (name, email, company or None, plan or None, ip_address, now.strftime("%Y-%m-%d %H:%M:%S")))
+            db.commit()
+        finally:
+            db.close()
     except Exception as exc:
-        log.error("Demo request DB insert failed: %s", exc)
+        log.error("Demo request could not be saved (%s)", type(exc).__name__)
+        return JSONResponse({"ok": False, "error": "We could not record your request. Please try again shortly."},
+                            status_code=503, headers=_DEMO_CORS)
 
-    try:
-        import html as _html
-        from core.email import send_email
-        admin_to = settings.ADMIN_EMAIL or settings.SMTP_USER
-        if admin_to:
-            esc = _html.escape
-            plan_line = f"<p><strong>Plan interested in:</strong> {esc(plan)}</p>" if plan else ""
-            outcome = send_email(
-                to=admin_to,
-                subject=f"Demo Request: {name} ({company or 'no company'})",
-                body_html=(
-                    f"<h2>New Demo Request</h2>"
-                    f"<p><strong>Name:</strong> {esc(name)}</p>"
-                    f"<p><strong>Email:</strong> {esc(email)}</p>"
-                    f"<p><strong>Company:</strong> {esc(company or 'Not provided')}</p>"
-                    f"{plan_line}"
-                ),
-                body_text=f"Demo request\nName: {name}\nEmail: {email}\nCompany: {company}\nPlan: {plan}",
-            )
-            if not outcome.get("ok"):
-                log.warning("Demo request email was not accepted by a provider (%s); the request is saved",
-                            outcome.get("status"))
-    except Exception as exc:
-        log.warning("Demo request email failed (request still logged): %s", exc)
-
-    return JSONResponse({"ok": True}, headers=_DEMO_CORS)
+    log.info("Demo request %s saved", req_id)
+    return JSONResponse({"ok": True}, headers=_DEMO_CORS,
+                        background=BackgroundTask(_notify_demo_request, req_id))
 
 
 # -- Routers ------------------------------------------------------------------
