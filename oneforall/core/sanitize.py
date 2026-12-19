@@ -36,10 +36,22 @@ def clean(s: Any, max_len: int | None = None) -> Any:
     return s
 
 
+# A whole value that is one sender, "Name <local@domain>", is an address, not markup: the bracketed part cannot carry
+# attributes or a script, and the name holds no brackets, quotes or control characters.
+_MAILBOX = re.compile(r'[^<>"\x00-\x1f\x7f]{0,100}<[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})+>')
+
+
+def is_mailbox(s: Any) -> bool:
+    """True when the whole string (surrounding spaces aside) is a single sender such as `ThemisIQ <admin@example.com>`."""
+    return isinstance(s, str) and len(s) <= 400 and _MAILBOX.fullmatch(s.strip()) is not None
+
+
 def strip_tags(s: Any) -> Any:
-    """Remove HTML tags from a string. Non-strings returned unchanged."""
+    """Remove HTML tags from a string. Non-strings returned unchanged. A value that is one sender keeps its address."""
     if not isinstance(s, str):
         return s
+    if is_mailbox(s):
+        return s.strip()
     return _HTML_TAG.sub("", s).strip()
 
 
