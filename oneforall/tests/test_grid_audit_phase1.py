@@ -179,3 +179,41 @@ def test_finding_heatmap_scoped_counts_and_no_false_zero(w):
     assert body["finding_total"] == 2 and body["controls"] == 2 and body["unclassified"] == 1
     assert next(c["count"] for c in body["cells"] if c["severity"] == "major" and c["stage"] == "Open") == 1
     assert w.call("get", f"/grid/api/audits/{w.other_audit}/finding-heatmap", "external").status_code == 404
+
+
+def test_bulk_assignment_without_a_due_date_keeps_each_controls_date(w):
+    """Review fix R63-1 (plans/2026-12-holistic-build-and-assurance-plan.md section 7.2)."""
+    w.db.execute("UPDATE grid_controls SET due_date='2099-01-31' WHERE id=%s", (w.control,))
+    w.db.commit()
+    url = f"/grid/api/audits/{w.audit}/control-assignments"
+    body = {"all_matching": False, "control_ids": [w.control], "assignee_id": w.owner, "due_date": None}
+    assert w.call("post", url, "lead", json=body).json()["changed"] == 1
+    row = w.db.execute("SELECT assignee_id, due_date FROM grid_controls WHERE id=%s", (w.control,)).fetchone()
+    assert (row["assignee_id"], str(row["due_date"])) == (w.owner, "2099-01-31")
+    assert w.call("post", url, "lead", json=body).json()["changed"] == 0, "nothing changed, nothing written"
+    assert w.call("post", url, "lead", json={**body, "due_date": "2099-02-28"}).json()["changed"] == 1
+    assert str(w.db.execute("SELECT due_date FROM grid_controls WHERE id=%s",
+                            (w.control,)).fetchone()["due_date"]) == "2099-02-28"
+
+
+def test_the_finding_drawer_asks_for_people_only_when_the_reader_may_pick_them(w):
+    """Review fix R63-2: the page tells its script whether /grid/api/users will answer."""
+    lead = w.call("get", "/grid/", "lead")
+    external = w.call("get", "/grid/", "external")
+    assert lead.status_code == external.status_code == 200, lead.text[:300]
+    assert 'data-can-pick-people="1"' in lead.text
+    assert 'data-can-pick-people="0"' in external.text
+    assert w.call("get", f"/grid/api/users?audit_id={w.audit}", "external").status_code == 403
+
+
+def test_finding_mentions_and_comments_hold_back_a_permanent_user_delete(w):
+    """A person mentioned in a finding cannot be hard deleted out from under the mention (R63-4)."""
+    from modules.launcher.routes_admin import _user_reference_counts
+    nc = _ins(w.db, "grid_non_conformances", audit_id=w.audit, title="Leavers keep access", severity="major",
+              status="open", cap_status="Open")
+    comment = _ins(w.db, "grid_nc_comments", nc_id=nc, user_id=w.lead, content="See the leaver list",
+                   created_at="2026-12-19 08:00:00")
+    w.db.execute("INSERT INTO grid_nc_mentions (comment_id, user_id) VALUES (%s,%s)", (comment, w.owner))
+    w.db.commit()
+    assert _user_reference_counts(w.db, w.owner).get("finding mention(s)") == 1
+    assert _user_reference_counts(w.db, w.lead).get("finding comment(s)") == 1

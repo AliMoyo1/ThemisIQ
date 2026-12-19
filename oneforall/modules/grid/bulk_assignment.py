@@ -106,10 +106,12 @@ def assign(actor: dict, audit_id: int, *, assignee_id: int, due_date: str | None
             raise HTTPException(404, "A selected control is outside this audit")
         changed = 0
         for row in rows:
-            if row["assignee_id"] == person["id"] and str(row["due_date"] or "") == (due_date or ""):
+            # A blank due date keeps each control's own date; only a given date replaces it.
+            new_due = due_date if due_date is not None else row["due_date"]
+            if row["assignee_id"] == person["id"] and str(row["due_date"] or "") == str(new_due or ""):
                 continue
             db.execute("UPDATE grid_controls SET assignee_id=%s, due_date=%s WHERE id=%s",
-                       (person["id"], due_date, row["id"]))
+                       (person["id"], new_due, row["id"]))
             changed += 1
         if changed:
             db.execute("INSERT INTO notifications (user_id, module, title, message, link) "

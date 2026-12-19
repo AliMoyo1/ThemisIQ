@@ -1,5 +1,9 @@
 # Audit workflow improvements: auditor rights, findings tracker, control tracking
 
+## Delivery snapshot: 2026-12-14
+
+The original status below is historical. Workstream A was merged in PR #60; its NC decision and locked sign-off guards are on master. Workstreams B/C (PR #62, `afb29f8f`) were folded into PR #63 together with E (audit package), D (bulk assignment and mentions) and F (finding heatmap, one-year analytics); PR #63 merged on 2026-12-17 as `10779784` and PR #62 was closed as superseded (updated 2026-12-19). See the [Phase 1 build log](2026-12-audit-phase1-build-log.md). Merged is not deployed: do not claim this audit workflow is production ready or customer accepted. The [current build ledger](CURRENT-BUILD-STATUS-2026-11-05.md) tracks the cross-product release gates.
+
 Status: owner adopted every recommendation on 2026-12-01 ("go with your recommendations, start with the auditor
 changes"; chat confirmation, not sign-off). Workstream A is being built on branch `claude/audit-auditor-roles`
 (section 14). Written 2026-11-30.

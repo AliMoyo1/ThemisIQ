@@ -132,6 +132,8 @@
   var GRID_IS_ADMIN = (document.getElementById('gridPageConfig').dataset.isAdmin==='1');
   var GRID_CAN_ASSIGN = (document.getElementById('gridPageConfig').dataset.canAssign==='1');
   var GRID_CAN_REPORT = (document.getElementById('gridPageConfig').dataset.canReport==='1');
+  // The people list answers only those who may assign controls or raise findings (/grid/api/users).
+  var GRID_CAN_PICK_PEOPLE = (document.getElementById('gridPageConfig').dataset.canPickPeople==='1');
 
   /* ═══════════════════════════════════════════════════════════════════════
      HELPERS
@@ -848,7 +850,7 @@
       '<p>Assignments are limited to 500 controls at a time. Only people who can answer work in this audit unit are listed.</p>'+
       '<label for="bulkAssignee">Assignee</label><select id="bulkAssignee">'+
         '<option value="">Choose a person</option>'+people.map(p=>'<option value="'+Number(p.id)+'">'+esc(p.full_name)+'</option>').join('')+'</select>'+
-      '<label for="bulkDue">Due date (optional)</label><input id="bulkDue" type="date">'+
+      '<label for="bulkDue">Due date (optional: blank keeps each control\'s date)</label><input id="bulkDue" type="date">'+
       '<fieldset><legend>Controls to assign</legend><label><input type="radio" name="bulkMode" value="selected" checked> Selected controls</label> '+
       '<label><input type="radio" name="bulkMode" value="all"> All matching filters</label></fieldset>'+
       '<label for="bulkSelected">Select controls (Ctrl or Cmd to choose several)</label>'+
@@ -2732,6 +2734,7 @@
      ═══════════════════════════════════════════════════════════════════════ */
   let _ctrlPanelAuditId=null;
   async function _getUsers(auditId){
+    if(!GRID_CAN_PICK_PEOPLE||!auditId)return [];
     return await api('/grid/api/users?audit_id='+encodeURIComponent(auditId))||[];
   }
 

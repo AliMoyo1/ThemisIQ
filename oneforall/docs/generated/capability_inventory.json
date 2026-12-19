@@ -1,5 +1,5 @@
 {
-  "route_count": 1337,
+  "route_count": 1341,
   "entries": [
     {
       "path": "/api/demo-request",
@@ -21957,6 +21957,34 @@
       "notes": ""
     },
     {
+      "path": "/forgot-password",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.launcher.routes_auth",
+      "gate": "public",
+      "capabilities": [],
+      "roles_by_capability": {},
+      "license_modules_required": [],
+      "name": "forgot_password_page",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/forgot-password",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.launcher.routes_auth",
+      "gate": "public",
+      "capabilities": [],
+      "roles_by_capability": {},
+      "license_modules_required": [],
+      "name": "forgot_password_submit",
+      "maturity": "",
+      "notes": ""
+    },
+    {
       "path": "/login",
       "methods": [
         "GET"
@@ -22093,6 +22121,34 @@
       "roles_by_capability": {},
       "license_modules_required": [],
       "name": "profile_page",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/reset-password",
+      "methods": [
+        "GET"
+      ],
+      "module": "modules.launcher.routes_auth",
+      "gate": "public",
+      "capabilities": [],
+      "roles_by_capability": {},
+      "license_modules_required": [],
+      "name": "reset_password_page",
+      "maturity": "",
+      "notes": ""
+    },
+    {
+      "path": "/reset-password",
+      "methods": [
+        "POST"
+      ],
+      "module": "modules.launcher.routes_auth",
+      "gate": "public",
+      "capabilities": [],
+      "roles_by_capability": {},
+      "license_modules_required": [],
+      "name": "reset_password_submit",
       "maturity": "",
       "notes": ""
     },

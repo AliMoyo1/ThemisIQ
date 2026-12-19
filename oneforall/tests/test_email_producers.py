@@ -793,7 +793,9 @@ def test_sending_can_be_paused_and_resumed_by_an_administrator(world, signed_in)
     assert outbox.is_paused(w.db) is False
 
 
-def test_the_demo_request_mail_is_escaped_and_has_a_text_part(world, monkeypatch):
+def test_the_demo_request_notice_carries_a_reference_not_the_lead(world, monkeypatch):
+    """E2 (plans/2026-12-holistic-build-and-assurance-plan.md section 7.3): the operator's mail names the request
+    number and links to the console; the name, email and company stay in ThemisIQ."""
     import types
     import main
     w = world
@@ -805,6 +807,7 @@ def test_the_demo_request_mail_is_escaped_and_has_a_text_part(world, monkeypatch
 
     monkeypatch.setattr(mail, "send_email", capture)
     monkeypatch.setattr(main.settings, "ADMIN_EMAIL", "founder@example.test")
+    monkeypatch.setenv("APP_URL", "https://app.themisiq.net")
 
     async def _json():
         return {"name": "Ann & Bob", "email": "ann@example.test", "company": "A < B Ltd", "plan": "Team"}
@@ -812,6 +815,12 @@ def test_the_demo_request_mail_is_escaped_and_has_a_text_part(world, monkeypatch
     request = types.SimpleNamespace(json=_json, client=types.SimpleNamespace(host="203.0.113.9"))
     response = asyncio.run(main.demo_request(request))
     assert response.status_code == 200
+    assert calls == [], "the mail goes after the reply"
+    asyncio.run(response.background())
     (call,) = calls
-    assert call["to"] == "founder@example.test" and call["body_text"].startswith("Demo request")
-    assert "Ann &amp; Bob" in call["body_html"] and "A &lt; B Ltd" in call["body_html"]
+    row = w.db.execute("SELECT id, notify_status FROM demo_requests WHERE email='ann@example.test'").fetchone()
+    assert call["to"] == "founder@example.test" and f"DR-{row['id']}" in call["subject"]
+    for part in (call["subject"], call["body_html"], call["body_text"]):
+        assert "Ann" not in part and "ann@example.test" not in part and "B Ltd" not in part
+    assert "https://app.themisiq.net/super-admin" in call["body_text"]
+    assert row["notify_status"] == mail.STATUS_ACCEPTED

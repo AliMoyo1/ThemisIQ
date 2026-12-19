@@ -1236,6 +1236,20 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE INDEX IF NOT EXISTS idx_sessions_user  ON sessions(user_id);
 
+-- Self-service password reset (plans/2026-12-holistic-build-and-assurance-plan.md E1). Only a SHA-256 digest of the
+-- link's token is stored, with a digest of the address it was sent to: an email change voids the link. used_at is set
+-- once, by a conditional update, when the link is used or replaced.
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash  TEXT UNIQUE NOT NULL,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email_hash  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    used_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_user ON password_reset_tokens(user_id, created_at);
+
 -- ── Two-Factor Authentication (TOTP) ────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS user_mfa (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -7043,6 +7057,8 @@ _COLUMN_MIGRATIONS = [
         ("api_keys", "business_unit_id", "INTEGER"),
         ("audit_log", "org_id", "INTEGER REFERENCES organizations(id)"),
         ("sessions", "mfa_pending", "INTEGER DEFAULT 0"),
+        # What became of the demo request notice to the operator: provider_accepted, logged_only, failed... (E2)
+        ("demo_requests", "notify_status", "TEXT"),
         ("user_mfa", "last_accepted_step", "INTEGER"),
         ("controls", "document_title", "TEXT DEFAULT ''"),
         ("controls", "version", "TEXT DEFAULT '1.0'"),
