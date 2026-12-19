@@ -539,7 +539,9 @@ def _strip_tags_deep(obj, _depth=0):
         return obj
     if isinstance(obj, str):
         cleaned = _html.unescape(obj)
-        cleaned = _HTML_TAG_RE.sub("", cleaned)
+        from core.sanitize import is_mailbox
+        if not is_mailbox(cleaned):  # a sender such as "ThemisIQ <admin@example.com>" keeps its address
+            cleaned = _HTML_TAG_RE.sub("", cleaned)
         if len(cleaned) > 50000:
             cleaned = cleaned[:50000]
         return cleaned
